@@ -13,13 +13,16 @@
  *            2. encoder_debug     TIM2 升降编码器: 手转丝杆, 打印计数/方向(不动作)
  *            3. motor_open_debug  AT8236 四轮 +-200mm/s 正反转(车架空!)
  *            4. motor_pid_debug   AT8236 速度阶跃, 串口看超调/稳态误差(车架空!)
- *            5. servo_debug       铲斗 STOW/SCOOP/CARRY/DUMP 循环(舵机会动!)
- *            6. lift_debug        回零 + 0->LEVEL1->HOME, 打印到位误差(丝杆会动!)
+ *            5. servo_debug       铲斗输出 135° 调零位并保持(舵机会动!)
+ *            6. lift_debug        回零 + 0->30mm->27mm, 打印到位误差(丝杆会动!)
  *            7. chassis_debug     直行 1000mm / 原地转 90deg x4, 打印终点误差(车会跑!)
  *            8. script_debug      单段动作脚本试跑(启动键触发, 车会跑!)
  *            9. single_motor_debug 单电机正反转; 必须再把 motor1..4 之一置 1
  *                                  (电机会转! 绕开底盘左右分组, 直接下发通道)
- *          第 10 项 DEBUG_VISION_ENABLE 是"观察通道", 可与上面任意一层同时打开。
+ *           10. test_4_debug      第四次检查演示: 等 1s -> 前进 30cm ->
+ *                                  铲斗以 135° 为中位上下各 30°
+ *                                  (自动执行, 车会跑!)
+ *          DEBUG_VISION_ENABLE 是"观察通道", 可与上面任意一层同时打开。
  */
 
 #ifndef __DEBUG_CONFIG_H__
@@ -43,13 +46,16 @@
 #define motor_pid_debug     0   /* 4. 驱动板速度环阶跃, 电机会转! */
 #endif
 #ifndef servo_debug
-#define servo_debug         1   /* 5. 铲斗舵机循环, 舵机会动! */
+#define servo_debug         1  /* 5. 铲斗输出 135° 调零位并保持, 舵机会动! */
 #endif
 #ifndef lift_debug
 #define lift_debug          0   /* 6. 升降回零/位置闭环, 丝杆会动! */
 #endif
 #ifndef chassis_debug
 #define chassis_debug       0   /* 7. 直行/转角标定, 车会跑! */
+#endif
+#ifndef test_4_debug
+#define test_4_debug        0  /* 第四次检查: 等 1s -> 前进 30cm -> 铲斗 135° 上下各 30° */
 #endif
 #ifndef script_debug
 #define script_debug        0   /* 8. 单段动作脚本试跑, 车会跑! */
@@ -110,7 +116,8 @@
  *============================================================================*/
 #define DEBUG_LAYER_SUM  (uart_debug + encoder_debug + motor_open_debug + \
                           motor_pid_debug + servo_debug + lift_debug + \
-                          chassis_debug + script_debug + single_motor_debug)
+                          chassis_debug + script_debug + single_motor_debug + \
+                          test_4_debug)
 
 #if DEBUG_LAYER_SUM > 1
 #error "debug_config.h: 一次只能打开一个分层检测层"
@@ -143,7 +150,7 @@
      (VISION_SCENE == VISION_SCENE_STRAIGHT)  || \
      (VISION_SCENE == VISION_SCENE_SCRIPT))
 #if (motor_open_debug == 1) || (motor_pid_debug == 1) || (lift_debug == 1) || \
-    (chassis_debug == 1) || (script_debug == 1)
+    (chassis_debug == 1) || (script_debug == 1) || (test_4_debug == 1)
 #error "debug_config.h: 可视化运动场景与分层运动宏会同时指挥电机, 只能留一个"
 #endif
 #endif

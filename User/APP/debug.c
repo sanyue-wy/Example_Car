@@ -48,9 +48,16 @@
 #define MM_FRAC(v)    ((long)(((v) - (float)(long)(v)) * 100.0f * \
                               ((((v) - (float)(long)(v)) < 0.0f) ? -1.0f : 1.0f)))
 
+/* 各调试层共用的节流打印时间戳(打开蓝牙可视化时本文件的文本自检不编译)
+   并非每一层都用它, 故标记 unused 以免切换调试层时出现 -Wunused-variable */
+#if (DEBUG_VISION_ENABLE == 0)
+static uint32_t s_last_print_ms __attribute__((unused));
+#endif
+
 /* 控制节拍实现标记: 某些层需要自己跑 Chassis_Task, 用一个宏统一开关 */
 #if (motor_open_debug == 1) || (motor_pid_debug == 1) || \
-    (chassis_debug == 1)    || (script_debug == 1)
+    (chassis_debug == 1)    || (script_debug == 1)    || \
+    (test_4_debug == 1)
 #define DBG_NEED_CHASSIS_TICK  1
 #else
 #define DBG_NEED_CHASSIS_TICK  0
@@ -486,7 +493,9 @@ static void Debug_Run(uint32_t now)
 }
 
 /*==============================================================================
- * 第 5 层: servo_debug —— 铲斗姿态循环(舵机会动!)
+ * 第 5 层: servo_debug —— 铲斗 135° 调零并保持(舵机会动!)
+ *   一次性输出 BUCKET_ANG_ZERO(135°, 1500us), 之后不再动作;
+ *   用于安装摇臂/确认舵机行程中点。
  *============================================================================*/
 #elif (servo_debug == 1)
 
@@ -531,6 +540,12 @@ static void Debug_Run(uint32_t now)
  *============================================================================*/
 #elif (lift_debug == 1)
 
+/* 本层动作: 回零后先上升到 30 mm(3 cm), 再下降 3 mm 到 27 mm。
+   下降段用于观察丝杆反向间隙与重复定位误差。 */
+#define LIFT_DBG_UP_MM      30.0f
+#define LIFT_DBG_BACK_MM     3.0f
+#define LIFT_DBG_DOWN_MM    (LIFT_DBG_UP_MM - LIFT_DBG_BACK_MM)
+
 typedef enum { LD_HOME, LD_UP, LD_DOWN, LD_IDLE } LiftDbgStep_e;
 
 static LiftDbgStep_e s_lstep;
@@ -545,7 +560,8 @@ static void Debug_Init(void)
     s_lstep_ms     = HAL_GetTick();
     s_err_max      = 0.0f;
     s_home_started = 0U;
-    DBG("[lift] [PASS] 开始回零(低速下行找下限)\r\n");
+    DBG("[lift] [PASS] 开始回零(低速下行找下限), 之后 0 -> %ldmm -> %ldmm\r\n",
+        MM_INT(LIFT_DBG_UP_MM), MM_INT(LIFT_DBG_DOWN_MM));
 }
 
 static void Debug_Run(uint32_t now)
@@ -562,7 +578,7 @@ static void Debug_Run(uint32_t now)
                 /* P1-3: 上电即零点, 不做堵转回零; 直接进入高度闭环验证 */
                 DBG("[lift] [PASS] LIFT_ZERO_AT_POWERUP=1, 上电位置即零点\r\n");
                 s_lstep = LD_UP;
-                (void)Lift_SetHeight(LIFT_H_LEVEL1);
+                (void)Lift_SetHeight(LIFT_DBG_UP_MM);
                 return;
 #else
                 if (Lift_StartHoming() != 0U)
@@ -577,7 +593,7 @@ static void Debug_Run(uint32_t now)
             {
                 DBG("[lift] [PASS] 回零完成, 零点已建立\r\n");
                 s_lstep = LD_UP;
-                (void)Lift_SetHeight(LIFT_H_LEVEL1);
+                (void)Lift_SetHeight(LIFT_DBG_UP_MM);
             }
             else if (Lift_GetHomingState() == LIFT_HOMING_FAILED)
             {
@@ -587,26 +603,35 @@ static void Debug_Run(uint32_t now)
             break;
 
         case LD_UP:
-            if (Lift_HasReached(LIFT_H_LEVEL1, LIFT_ARRIVE_TOL_MM))
+            if (Lift_HasReached(LIFT_DBG_UP_MM, LIFT_ARRIVE_TOL_MM))
             {
                 h   = Lift_GetHeight();
-                err = h - LIFT_H_LEVEL1;
+                err = h - LIFT_DBG_UP_MM;
                 if (err < 0.0f) { err = -err; }
                 if (err > s_err_max) { s_err_max = err; }
 
-                DBG("[lift] [PASS] LEVEL1 到位 h=%ld.%.2ld err=%ld.%.2ld\r\n",
-                    MM_INT(h), MM_FRAC(h), MM_INT(err), MM_FRAC(err));
+                DBG("[lift] [PASS] 上升 %ld mm 到位 h=%ld.%.2ld err=%ld.%.2ld\r\n",
+                    MM_INT(LIFT_DBG_UP_MM), MM_INT(h), MM_FRAC(h),
+                    MM_INT(err), MM_FRAC(err));
 
-                (void)Lift_SetHeight(LIFT_H_HOME);
+                (void)Lift_SetHeight(LIFT_DBG_DOWN_MM);
                 s_lstep    = LD_DOWN;
                 s_lstep_ms = now;
             }
             break;
 
         case LD_DOWN:
-            if (Lift_HasReached(LIFT_H_HOME, LIFT_ARRIVE_TOL_MM))
+            if (Lift_HasReached(LIFT_DBG_DOWN_MM, LIFT_ARRIVE_TOL_MM))
             {
-                DBG("[lift] [PASS] 回 HOME, 最大到位误差=%ld.%.2ld mm\r\n",
+                h   = Lift_GetHeight();
+                err = h - LIFT_DBG_DOWN_MM;
+                if (err < 0.0f) { err = -err; }
+                if (err > s_err_max) { s_err_max = err; }
+
+                DBG("[lift] [PASS] 下降 %ld mm 到位 h=%ld.%.2ld err=%ld.%.2ld"
+                    " | 最大到位误差=%ld.%.2ld mm\r\n",
+                    MM_INT(LIFT_DBG_BACK_MM), MM_INT(h), MM_FRAC(h),
+                    MM_INT(err), MM_FRAC(err),
                     MM_INT(s_err_max), MM_FRAC(s_err_max));
                 s_lstep = LD_IDLE;
             }
@@ -777,6 +802,260 @@ static void Debug_Run(uint32_t now)
     {
         s_last_print_ms = now;
         DBG("[script] [PASS] 前进 300mm 完成(重复打印确认已停)\r\n");
+    }
+}
+
+/*==============================================================================
+ * 第 10 层: test_4_debug —— 第四次检查演示(车会跑, 铲斗会动!)
+ *   上电后等待 1s -> 前进 30cm -> 铲斗以 135° 为中位, 向上 30° 再向下 30°
+ *   -> 停止。铲斗角度基准固定为 BUCKET_ANG_ZERO(135°), 即:
+ *       135° -> 165° -> 105°
+ *   全程非阻塞: Debug_Run 只推进状态机, 实际动作由 5ms 中断里的
+ *   ChassisMotion_Tick / Bucket_Tick 执行。
+ *============================================================================*/
+#elif (test_4_debug == 1)
+
+#define T4_WAIT_MS        1000U    /* 上电后等待 1s */
+#define T4_FWD_MM         300.0f   /* 前进 30 cm */
+#define T4_BUCKET_DEG     30U      /* 相对 135° 的上下摆幅(度) */
+#define T4_DIAG_MS        500U     /* 直行期间四轮反馈打印周期 */
+
+/* 铲斗三个目标角: 都以 BUCKET_ANG_ZERO(135°) 为基准 */
+#define T4_ANG_CENTER     ((uint16_t)BUCKET_ANG_ZERO)                    /* 135 */
+#define T4_ANG_UP         ((uint16_t)(BUCKET_ANG_ZERO + T4_BUCKET_DEG))  /* 165 */
+#define T4_ANG_DOWN       ((uint16_t)(BUCKET_ANG_ZERO - T4_BUCKET_DEG))  /* 105 */
+
+typedef enum
+{
+    T4_WAIT = 0,       /* 等待 1s */
+    T4_FWD,            /* 直行 30cm, 同时铲斗回中位 135° */
+    T4_BUCKET_UP,      /* 铲斗 135° -> 165° */
+    T4_BUCKET_DOWN,    /* 铲斗 165° -> 105°(相对 135° 向下 30°) */
+    T4_DONE,           /* 完成 */
+    T4_FAIL            /* 失败, 已停机 */
+} Test4Step_e;
+
+static Test4Step_e s_t4_step;
+static uint32_t    s_t4_ms;
+static uint8_t     s_t4_bucket_ok;
+static uint8_t     s_t4_fail_reported;
+
+static void Debug_Init(void)
+{
+    const Chassis_Object *ch = App_GetChassis();
+    AT8236_Object        *bd = App_GetBoard();
+
+    s_t4_step          = T4_WAIT;
+    s_t4_ms            = HAL_GetTick();
+    s_t4_bucket_ok     = 0U;
+    s_t4_fail_reported = 0U;
+
+    DBG("[test4] [PASS] 就绪: 1s 后前进 %ldmm, 再以 %u deg 为中位上下各 %ld 度\r\n",
+        (long)T4_FWD_MM, (unsigned)T4_ANG_CENTER, (long)T4_BUCKET_DEG);
+
+    /* 启动自检: 底盘是否初始化、驱动板是否真的在上报 */
+    DBG("[test4] chassis=%s board=%s frames=%lu/%lu\r\n",
+        (ch != NULL) ? "OK" : "NULL",
+        (AT8236_IsOnline(bd, HAL_GetTick(), 1000U) != 0U) ? "online" : "OFFLINE",
+        (unsigned long)((bd != NULL) ? bd->stats.total_frames : 0UL),
+        (unsigned long)((bd != NULL) ? bd->stats.speed_frames : 0UL));
+
+    /* 指针自检: 确认调试打印看到的驱动板对象, 就是底盘 motor_ctx 在用的那一个。
+       ch->motor_ctx 与 bd 必须相等, 否则打印的统计和实际下发的是两块内存。 */
+    DBG("[test4] ptr ch=%08X ctx=%08X bd=%08X init=%u uret=%u huart=%08X/%08X\r\n",
+        (unsigned)(uintptr_t)ch,
+        (unsigned)(uintptr_t)((ch != NULL) ? ch->motor_ctx : NULL),
+        (unsigned)(uintptr_t)bd,
+        (unsigned)((bd != NULL) ? bd->initialized : 0U),
+        (unsigned)((bd != NULL) ? bd->uart_init_ret : 0U),
+        (unsigned)(uintptr_t)((bd != NULL) ? (void *)bd->uart.huart : NULL),
+        (unsigned)(uintptr_t)&huart2);
+
+    /* USART2 物理层: CR1 的 TE/RE/RIE、SR 的 ORE 能直接说明收发是否正常 */
+    DBG("[test4] usart2 cr1=%04X cr3=%04X sr=%04X g=%u ec=%08X tx=%lu/%lu\r\n",
+        (unsigned)USART2->CR1, (unsigned)USART2->CR3, (unsigned)USART2->SR,
+        (unsigned)huart2.gState, (unsigned)huart2.ErrorCode,
+        (unsigned long)((bd != NULL) ? bd->uart.stats.tx_count : 0UL),
+        (unsigned long)((bd != NULL) ? bd->uart.stats.tx_error : 0UL));
+
+    /* 查询驱动板电池电压: 电机 12V 没上电时这里会明显偏低/为 0 */
+    (void)AT8236_QueryBattery(bd);
+
+    /* 一条上报都收不到 -> 指令下发链路(接线/供电/模式)基本就是断的,
+       先别怀疑算法; 这条警告就是给现场排查用的 */
+    if ((bd != NULL) &&
+        ((bd->stats.total_frames + bd->stats.speed_frames) == 0U))
+    {
+        DBG("[test4] [WARN] 驱动板零上报: 查 12V/5V 供电、GND 共地、"
+            "PA2->板RX2、PA3<-板TX2(交叉)、板子是否 UART 模式\r\n");
+    }
+}
+
+static void Debug_Run(uint32_t now)
+{
+    switch (s_t4_step)
+    {
+        case T4_WAIT:
+            if ((now - s_t4_ms) >= T4_WAIT_MS)
+            {
+                Bucket_Arm();                        /* 允许舵机输出 */
+                /* 铲斗失败不能挡住底盘测试: 只记状态, 继续起步 */
+                s_t4_bucket_ok = (Bucket_SetAngle(T4_ANG_CENTER) == 0U) ? 1U : 0U;
+                if (s_t4_bucket_ok == 0U)
+                {
+                    DBG("[test4] [WARN] 铲斗不可用, 跳过铲斗动作, 继续测试底盘\r\n");
+                }
+
+                DC_Motor_Enable(DC_MOTOR_FL, true);  /* 四轮使能 */
+
+                if (ChassisMotion_MoveStraight(T4_FWD_MM,
+                                               CHASSIS_V_SLOW_MMS,
+                                               0U) != 0U)
+                {
+                    DBG("[test4] [FAIL] 直行动作无法启动(底盘未初始化?)\r\n");
+                    s_t4_step = T4_FAIL;
+                    break;
+                }
+                DBG("[test4] 前进 %ldmm ...\r\n", (long)T4_FWD_MM);
+                s_t4_step = T4_FWD;
+            }
+            break;
+
+        case T4_FWD:
+        {
+            const Chassis_Object *ch = App_GetChassis();
+
+            /* 直行期间打印底盘/驱动板状态, 用于判断是哪一层没动 */
+            if ((now - s_last_print_ms) >= T4_DIAG_MS)
+            {
+                s_last_print_ms = now;
+                if (ch != NULL)
+                {
+                    Chassis_Feedback_t fb;
+                    AT8236_Object     *bd    = App_GetBoard();
+                    long               bv100 = (bd != NULL) ?
+                                               (long)(bd->battery_v * 100.0f) : 0L;
+
+                    Chassis_GetFeedback(ch, &fb);
+
+                    DBG("[test4] cmd mode=%d en=%u tgt=%ld cmd=%ld w=%ld/%ld/%ld/%ld"
+                        " sent=%lu busy=%lu\r\n",
+                        (int)ch->mode, (unsigned)ch->enabled,
+                        (long)ch->target_v_mmps, (long)ch->cmd_v_mmps,
+                        (long)ch->wheel_cmd[0], (long)ch->wheel_cmd[1],
+                        (long)ch->wheel_cmd[2], (long)ch->wheel_cmd[3],
+                        (unsigned long)ch->stats.cmd_sent,
+                        (unsigned long)ch->stats.cmd_busy);
+
+                    DBG("[test4] fwd LF=%ld LR=%ld RF=%ld RR=%ld"
+                        " cnt=%ld/%ld/%ld/%ld\r\n",
+                        (long)fb.wheel_speed_mmps[0], (long)fb.wheel_speed_mmps[1],
+                        (long)fb.wheel_speed_mmps[2], (long)fb.wheel_speed_mmps[3],
+                        (long)fb.wheel_count[0], (long)fb.wheel_count[1],
+                        (long)fb.wheel_count[2], (long)fb.wheel_count[3]);
+
+                    if (bd != NULL)
+                    {
+                        DBG("[test4] bd txok=%lu txbusy=%lu rx=%lu ack=%lu"
+                            " mall=%lu mspd=%lu pe=%lu up=%u/%u/%u"
+                            " batt=%ld.%02ldV last='%s'\r\n",
+                            (unsigned long)bd->stats.tx_ok,
+                            (unsigned long)bd->stats.tx_busy,
+                            (unsigned long)bd->stats.rx_frames,
+                            (unsigned long)bd->stats.ack_frames,
+                            (unsigned long)bd->stats.total_frames,
+                            (unsigned long)bd->stats.speed_frames,
+                            (unsigned long)bd->stats.parse_errors,
+                            (unsigned)bd->upload_total,
+                            (unsigned)bd->upload_delta,
+                            (unsigned)bd->upload_speed,
+                            bv100 / 100L, bv100 % 100L,
+                            AT8236_GetLastResponse(bd));
+
+                        /* 交叉校验: tsk 是底盘心跳(应随 5ms 节拍涨),
+                           utx 是串口端口自己的"真正启动发送"计数。
+                           若 sent 在涨而 txok 恒 0, 看这里是不是也在涨:
+                               utx 涨、txok 0  -> 打印读到的与发送用的不是同一块内存
+                               utx 也 0        -> 指令根本没进串口驱动 */
+                        DBG("[test4] x tsk=%lu utx=%lu/%lu gs=%u ec=%08X\r\n",
+                            (unsigned long)ch->stats.task_count,
+                            (unsigned long)bd->uart.stats.tx_count,
+                            (unsigned long)bd->uart.stats.tx_error,
+                            (unsigned)huart2.gState,
+                            (unsigned)huart2.ErrorCode);
+                    }
+                }
+            }
+
+            /* 车走完且铲斗已回到 135°, 才开始上下摆 */
+            if (ChassisMotion_IsDone() && Bucket_IsDone())
+            {
+                if (!ChassisMotion_Succeeded())
+                {
+                    DBG("[test4] [FAIL] 前进未完成(超时/故障)\r\n");
+                    s_t4_step = T4_FAIL;
+                    break;
+                }
+                if (s_t4_bucket_ok == 0U)
+                {
+                    ChassisMotion_Stop();
+                    DBG("[test4] [PASS] 前进 30cm 完成; 铲斗不可用, 跳过摆动, 已停止\r\n");
+                    s_t4_step = T4_DONE;
+                    break;
+                }
+                if (Bucket_SetAngle(T4_ANG_UP) != 0U)
+                {
+                    DBG("[test4] [FAIL] 铲斗无法动作(未 Arm?)\r\n");
+                    s_t4_step = T4_FAIL;
+                    break;
+                }
+                DBG("[test4] 前进 30cm 完成, 铲斗 %u -> %u deg\r\n",
+                    (unsigned)T4_ANG_CENTER, (unsigned)T4_ANG_UP);
+                s_t4_step = T4_BUCKET_UP;
+            }
+            break;
+        }
+
+        case T4_BUCKET_UP:
+            if (Bucket_IsDone())
+            {
+                if (Bucket_SetAngle(T4_ANG_DOWN) != 0U)
+                {
+                    DBG("[test4] [FAIL] 铲斗无法向下摆动\r\n");
+                    s_t4_step = T4_FAIL;
+                    break;
+                }
+                DBG("[test4] 铲斗 %u -> %u deg (相对 %u deg 向下 %ld 度)\r\n",
+                    (unsigned)T4_ANG_UP, (unsigned)T4_ANG_DOWN,
+                    (unsigned)T4_ANG_CENTER, (long)T4_BUCKET_DEG);
+                s_t4_step = T4_BUCKET_DOWN;
+            }
+            break;
+
+        case T4_BUCKET_DOWN:
+            if (Bucket_IsDone())
+            {
+                ChassisMotion_Stop();      /* 保险: 再下发一次停车 */
+                DBG("[test4] [PASS] 完成: 前进 30cm + 铲斗 %u/%u/%u deg, 已停止\r\n",
+                    (unsigned)T4_ANG_CENTER, (unsigned)T4_ANG_UP,
+                    (unsigned)T4_ANG_DOWN);
+                s_t4_step = T4_DONE;
+            }
+            break;
+
+        case T4_FAIL:
+            if (s_t4_fail_reported == 0U)
+            {
+                s_t4_fail_reported = 1U;
+                ChassisMotion_Hold();
+                DC_Motor_Enable(DC_MOTOR_FL, false);
+                DBG("[test4] 已停机\r\n");
+            }
+            break;
+
+        case T4_DONE:
+        default:
+            break;
     }
 }
 
