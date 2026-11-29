@@ -820,6 +820,13 @@ static void Debug_Run(uint32_t now)
 #define T4_BUCKET_DEG     30U      /* 相对 135° 的上下摆幅(度) */
 #define T4_DIAG_MS        500U     /* 直行期间四轮反馈打印周期 */
 
+/* 直行保护: MoveStraight 是按编码器里程闭环的, 到 300mm 才自己停;
+   若驱动板没上报速度/计数, 里程永远是 0, 它只能等超时。
+   这里显式给 4s(30cm @150mm/s = 2s, 余量 2s), 再加 6s 硬上限兜底,
+   保证不管反馈有没有, 车都不会一直跑。 */
+#define T4_FWD_TIMEOUT_MS 4000U
+#define T4_FWD_HARD_MS    6000U
+
 /* 铲斗三个目标角: 都以 BUCKET_ANG_ZERO(135°) 为基准 */
 #define T4_ANG_CENTER     ((uint16_t)BUCKET_ANG_ZERO)                    /* 135 */
 #define T4_ANG_UP         ((uint16_t)(BUCKET_ANG_ZERO + T4_BUCKET_DEG))  /* 165 */
@@ -837,6 +844,7 @@ typedef enum
 
 static Test4Step_e s_t4_step;
 static uint32_t    s_t4_ms;
+static uint32_t    s_t4_fwd_ms;      /* 进入直行状态的时刻(硬上限用) */
 static uint8_t     s_t4_bucket_ok;
 static uint8_t     s_t4_fail_reported;
 
@@ -891,6 +899,31 @@ static void Debug_Init(void)
     }
 }
 
+/**
+  * @brief  测试层强制停车(不依赖 5ms 中断里的底盘状态机)
+  * @note   正常路径是 ChassisMotion 结束后由 Chassis_Task 在中断里发 $spd:0;
+  *         但驱动板是"保持型"指令, 只要停车帧没发出去, 车就会一直按旧速度跑。
+  *         这里从主循环直接补发停车帧, 运动状态机卡住时也能停。
+  */
+static void T4_StopNow(void)
+{
+    AT8236_Object *bd = App_GetBoard();
+
+    ChassisMotion_Stop();
+    DC_Motor_Enable(DC_MOTOR_FL, false);
+
+    if (bd != NULL)
+    {
+        for (uint8_t i = 0U; i < 4U; i++)
+        {
+            if (AT8236_Stop(bd) == 0U)   /* $spd:0,0,0,0# */
+            {
+                break;
+            }
+        }
+    }
+}
+
 static void Debug_Run(uint32_t now)
 {
     switch (s_t4_step)
@@ -910,20 +943,36 @@ static void Debug_Run(uint32_t now)
 
                 if (ChassisMotion_MoveStraight(T4_FWD_MM,
                                                CHASSIS_V_SLOW_MMS,
-                                               0U) != 0U)
+                                               T4_FWD_TIMEOUT_MS) != 0U)
                 {
                     DBG("[test4] [FAIL] 直行动作无法启动(底盘未初始化?)\r\n");
                     s_t4_step = T4_FAIL;
                     break;
                 }
-                DBG("[test4] 前进 %ldmm ...\r\n", (long)T4_FWD_MM);
-                s_t4_step = T4_FWD;
+                DBG("[test4] 前进 %ldmm (超时 %lums) ...\r\n",
+                    (long)T4_FWD_MM, (unsigned long)T4_FWD_TIMEOUT_MS);
+                s_t4_fwd_ms = now;
+                s_t4_step   = T4_FWD;
             }
             break;
 
         case T4_FWD:
         {
             const Chassis_Object *ch = App_GetChassis();
+
+            /* 硬上限: 不管 ChassisMotion 报什么状态, 到点一律停车 */
+            if ((now - s_t4_fwd_ms) >= T4_FWD_HARD_MS)
+            {
+                ChassisMotionReport_t rep;
+
+                ChassisMotion_GetReport(&rep);
+                T4_StopNow();
+                DBG("[test4] [FAIL] 直行超时(%lums): 完成 %ldmm, 状态 %d, 已强制停车\r\n",
+                    (unsigned long)T4_FWD_HARD_MS,
+                    (long)rep.achieved, (int)rep.state);
+                s_t4_step = T4_FAIL;
+                break;
+            }
 
             /* 直行期间打印底盘/驱动板状态, 用于判断是哪一层没动 */
             if ((now - s_last_print_ms) >= T4_DIAG_MS)
@@ -1047,8 +1096,7 @@ static void Debug_Run(uint32_t now)
             if (s_t4_fail_reported == 0U)
             {
                 s_t4_fail_reported = 1U;
-                ChassisMotion_Hold();
-                DC_Motor_Enable(DC_MOTOR_FL, false);
+                T4_StopNow();
                 DBG("[test4] 已停机\r\n");
             }
             break;

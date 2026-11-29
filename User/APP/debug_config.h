@@ -46,7 +46,7 @@
 #define motor_pid_debug     0   /* 4. 驱动板速度环阶跃, 电机会转! */
 #endif
 #ifndef servo_debug
-#define servo_debug         1  /* 5. 铲斗输出 135° 调零位并保持, 舵机会动! */
+#define servo_debug         0  /* 5. 铲斗输出 135° 调零位并保持, 舵机会动! */
 #endif
 #ifndef lift_debug
 #define lift_debug          0   /* 6. 升降回零/位置闭环, 丝杆会动! */
@@ -55,7 +55,7 @@
 #define chassis_debug       0   /* 7. 直行/转角标定, 车会跑! */
 #endif
 #ifndef test_4_debug
-#define test_4_debug        0  /* 第四次检查: 等 1s -> 前进 30cm -> 铲斗 135° 上下各 30° */
+#define test_4_debug        1  /* 第四次检查: 等 1s -> 前进 30cm -> 铲斗 135° 上下各 30° */
 #endif
 #ifndef script_debug
 #define script_debug        0   /* 8. 单段动作脚本试跑, 车会跑! */

@@ -639,6 +639,9 @@ void App_InitDrivers(void)
         ch_cfg.linear_accel_mmps2 = CHASSIS_ACC_MMS2;
         ch_cfg.angular_accel_dps2 = CHASSIS_ACC_DPS2;
         memcpy(ch_cfg.wheel_map, s_wheel_map, sizeof(ch_cfg.wheel_map));
+        /* 实车电机方向与底盘约定相反(正指令=后退), 四轮指令/反馈一起取反,
+           见 app_config.h 的 CHASSIS_INVERT_MASK。 */
+        ch_cfg.invert_mask        = CHASSIS_INVERT_MASK;
 
         if (Chassis_Init(&s_chassis, &ch_cfg, Chassis_GetAT8236Ops(), &s_board) == 0U)
         {
