@@ -102,7 +102,7 @@ static AT8236_Object      s_board;
 static Chassis_Object     s_chassis;
 static uint8_t            s_chassis_ok;
 
-/* 初始化期硬件缺失标志: CubeMX 未配置启动键/LED 引脚时置 1 */
+/* 初始化期硬件缺失标志: 启动键/状态灯配置缺失或不符合要求时置 1 */
 static uint8_t            s_hw_missing;
 
 /* 逻辑轮序 -> 驱动板通道(实车接线), 定义见 chassis_map.h */
@@ -708,26 +708,42 @@ void App_InitDrivers(void)
     }
 
     /* ---- 6. 启动键/LED 引脚硬件检测 ----
-       PB12 / PC13 需要在 CubeMX 中配置(见 README_APP.md §CubeMX 待补清单)。
-       这里只读寄存器, 不改变任何引脚状态:
-         a) PC13: 所属 GPIOA/A/B/D 时钟里, 本工程 MX_GPIO_Init 只开了 A/B/D,
-            没开 C 就一定没配 PC13;
-         b) PB12: 不能只看 IOPBEN(已因 PB0/PB1 打开), 要直接看 GPIOB->CRH 里
-            PB12 的模式位。复位值 0b0100 = 浮空输入, 与"配成上拉输入"的 0b1000
-            可区分。留成浮空是危险的: 悬空引脚读数随机, 可能凭空触发启动,
-            因此判为缺失。
+       先确认 GPIOB/GPIOC 时钟均开启, 再读 CRH 检查 PB12/PC13 的模式位;
+       时钟开启不代表引脚可用, 复位值 0x4(浮空输入) 应判为缺失。
        探测结果只置标志, 不改变任何引脚状态。 */
 #if (APP_START_KEY_FALLBACK == 0)
     {
-        /* PB12 在 GPIOB->CRH 的 [19:16]: 期望 0b1000(上拉输入) 或
-           0b1010(带中断的上拉输入); 其余(浮空/模拟/输出)都算没配置好 */
-        uint32_t crh = (GPIOB->CRH >> 16) & 0xFU;
+        _Static_assert(START_KEY_PORT == GPIOB,
+                       "START_KEY_PORT changed: sync app.c register check/shift");
+        _Static_assert(START_KEY_PIN == GPIO_PIN_12,
+                       "START_KEY_PIN changed: sync app.c register check/shift");
+        _Static_assert(STATUS_LED_PORT == GPIOC,
+                       "STATUS_LED_PORT changed: sync app.c register check/shift");
+        _Static_assert(STATUS_LED_PIN == GPIO_PIN_13,
+                       "STATUS_LED_PIN changed: sync app.c register check/shift");
 
-        if (((RCC->APB2ENR & RCC_APB2ENR_IOPCEN) == 0U) ||
-            ((RCC->APB2ENR & RCC_APB2ENR_IOPBEN) == 0U) ||
-            ((crh != 0x8U) && (crh != 0xAU)))
+        if ((RCC->APB2ENR & (RCC_APB2ENR_IOPBEN | RCC_APB2ENR_IOPCEN)) !=
+            (RCC_APB2ENR_IOPBEN | RCC_APB2ENR_IOPCEN))
         {
             s_hw_missing = 1U;
+        }
+        else
+        {
+            /* CRH 偏移为 (pin-8)<<2: PB12 为 16([19:16]), PC13 为 20([23:20])。
+               PB12 保留既有兼容判定 {0x8, 0xA}, 不接受复位浮空输入。 */
+            uint32_t crh = (GPIOB->CRH >> 16) & 0xFU;
+
+            /* PC13: 通用推挽/开漏(CNF=00/01), MODE!=0, 仅接受 {1,2,3,5,6,7}。
+               依据: stm32f1xx_hal_gpio.c 的 PP/OD 分支为 Speed + CNF(0/4),
+               CRH 按 (position-8)<<2 写入; stm32f1xx_hal_gpio.h 的 speed 定义
+               LOW/MEDIUM/HIGH=2/1/3。拒绝所有输入(MODE=0)与 AF(CNF=10/11)。 */
+            uint32_t crh_c = (GPIOC->CRH >> 20) & 0xFU;
+
+            if (((crh_c & 0x8U) != 0U) || ((crh_c & 0x3U) == 0U) ||
+                ((crh != 0x8U) && (crh != 0xAU)))
+            {
+                s_hw_missing = 1U;
+            }
         }
     }
 #endif
@@ -742,10 +758,10 @@ void App_Init(void)
 #if (RUN_MODE == RUN_MATCH)
     if (s_hw_missing != 0U)
     {
-        /* CubeMX 还没配 PB12/PC13: 按键与结束 LED 都不可用, 不满足 R25/R19,
-           直接进故障态, 不上场。配置方法见 README_APP.md §CubeMX 待补清单。 */
+        /* 启动键/状态灯配置缺失或不符合要求: 检查 gpio.c 和 app_config.h。
+           不满足 R25/R19, 直接进故障态, 不上场。 */
         s_app.fault = APP_FAULT_SELF;
-        App_Log("[app] HARDWARE MISSING: 请在 CubeMX 配置 PB12(启动键)/PC13(状态 LED)\r\n");
+        App_Log("[app] 启动键/状态灯配置缺失或不符合要求: 检查 gpio.c 和 app_config.h\r\n");
         App_SetState(APP_FAULT);
         return;
     }
