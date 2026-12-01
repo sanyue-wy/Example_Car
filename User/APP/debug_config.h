@@ -95,12 +95,16 @@
  *      DEBUG_VISION_ENABLE == 1 时, 所有文本打印被编译掉, 该串口只跑 btdbg 帧。
  *    比赛中必须为 0, 且拔掉 HC-05 模块(规则 FAQ3/4, R21)。
  *============================================================================*/
+/* ---- 安全默认: 默认关闭, 只能由显式 opt-in 打开 ----
+ * 本宏打开的是 USART1 上的"无鉴权远程动作通道": 0x32/0x33/0x34 可被任意
+ * 串口对端直接驱动电机/舵机/底盘。因此它**不允许**由构建类型或任何便利
+ * 默认值推导出来 —— 早期版本写成 `RUN_MODE==RUN_DEBUG ? 1 : 0`, 结果是
+ * `cmake --preset Release`(RUN_MODE 未定义 → 回落 RUN_DEBUG)会静默编进该
+ * 通道, 与"Release=生产"的直觉相反。
+ * 打开方式只有一个: 显式 opt-in, 即 CMake 的 -DBTDBG_ENABLE_VISION=TRUE
+ * (见 CMakePresets.json 的 Debug preset 与 CMakeLists.txt)。 */
 #ifndef DEBUG_VISION_ENABLE
-#if (RUN_MODE == RUN_DEBUG)
-#define DEBUG_VISION_ENABLE     1   /* 调试固件: 默认打开 btdbg v1.3 可视化通道 */
-#else
-#define DEBUG_VISION_ENABLE     0   /* 比赛固件: 必须为 0 (规则 FAQ3/4, R21) */
-#endif
+#define DEBUG_VISION_ENABLE     0
 #endif
 
 /* v1.3: 旧的 VISION_SCENE 场景宏已随 debug_vision.c 重写移除

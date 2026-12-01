@@ -125,9 +125,11 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 # btdbg v1.3 SDK 预设注入:
-#   -DBTDBG_RUN_MODE=RUN_MATCH : 比赛固件 (Match preset)。
-#   -DBTDBG_FORCE_VISION=1     : 强制打开可视化通道 (护栏负面测试用)。
-#                                 RUN_MATCH 下会触发 debug_config.h 的 #error, 编译失败。
+#   -DBTDBG_RUN_MODE=RUN_MATCH    : 比赛固件 (Match preset)。
+#   -DBTDBG_FORCE_VISION=TRUE     : **显式**打开可视化通道 (Debug preset 用; 也是负面测试开关)。
+#       这是打开该通道的唯一途径: debug_config.h 的默认值恒为 0, 不由构建类型推导
+#       (该通道无鉴权, 0x32..0x34 可远程驱动执行器, 见 debug_config.h 的安全说明)。
+#       显式配上 RUN_MATCH 时会触发 debug_config.h 的 #error, 编译失败(护栏负面测试)。
 if(DEFINED BTDBG_RUN_MODE)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE RUN_MODE=${BTDBG_RUN_MODE})
 endif()

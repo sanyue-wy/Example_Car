@@ -220,9 +220,19 @@ User/
 
 1. HC-05 的 TX/RX **交叉**接到 **PA10(USART1_RX) / PA9(USART1_TX)**，共地。
 2. HC-05 出厂 9600，先用 AT 模式 `AT+UART=115200,0,0`。
-3. `app.h` 保持 `RUN_MODE = RUN_DEBUG`；`debug_config.h` 置 `DEBUG_VISION_ENABLE = 1`；
-   选 `VISION_SCENE`。
+3. 台架联调**必须显式**加开关（configure 时加一次即可，之后 `cmake --build build/Debug` 照常）：
+
+   ```bash
+   cmake --preset Debug -DBTDBG_FORCE_VISION=TRUE
+   cmake --build build/Debug
+   ```
+
+   `DEBUG_VISION_ENABLE` **默认恒为 0**，且**没有任何 preset 会替你打开它** —— 它开的是
+   USART1 上无鉴权的远程动作通道（0x32/0x33/0x34 可远程驱动执行器），因此不允许由
+   构建类型推导，也不允许是"选了 Debug 就顺带得到"的副作用。裸 `cmake --preset Debug`、
+   `Release`、`Match`、`cmake -B build` 一律**不含**该通道。
 4. 上位机 `bt-debug-visualizer` 打开对应串口。
+   （有线 USB-TTL 与蓝牙模块**二选一**接 USART1，不得同时插。）
 
 ### 6.2 串口共用（**与任务书 v2 §0.5 的差异，必须了解**）
 
@@ -263,6 +273,8 @@ User/
 
 > **比赛时必须**：`DEBUG_VISION_ENABLE = 0` **并且拔掉 HC-05**。
 > `RUN_MODE == RUN_MATCH && DEBUG_VISION_ENABLE == 1` 会在编译期 `#error`。
+> 另外 `DEBUG_VISION_ENABLE` 默认恒为 0，且**没有任何 preset 会替你打开它**：
+> 只有显式 `-DBTDBG_FORCE_VISION=TRUE` 才行，`Debug`/`Release`/`Match`/裸构建都不含该通道。
 
 ---
 
