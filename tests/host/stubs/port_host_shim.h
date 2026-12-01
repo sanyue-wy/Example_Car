@@ -1,0 +1,53 @@
+/*
+ * port_host_shim.h - 宿主桩测试用的最小平台 shim
+ *
+ * 仅提供 port_example_car.c 在 "PORT_HOST_TEST" 编译分支下引用的类型/宏/函数;
+ * 生产编译不使用本文件 (生产走真实 app.h / chassis_motion.h / ...).
+ */
+#ifndef PORT_HOST_SHIM_H
+#define PORT_HOST_SHIM_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+/* ---- 常量 (镜像真实头) ---- */
+#define CHASSIS_MOTOR_NUM   4
+#define AT8236_MOTOR_NUM    4
+#define CHASSIS_WHEEL_MAP   { 3U, 2U, 0U, 1U }
+
+/* ---- HAL ---- */
+uint32_t HAL_GetTick(void);
+
+/* ---- USART1 端口对象 (镜像 drv_uart.h 的 on_rx 契约) ---- */
+struct UART_PortObject;
+typedef struct UART_PortObject UART_PortObject;
+struct UART_PortObject
+{
+    void (*on_rx)(struct UART_PortObject *port, uint8_t *data, uint16_t size);
+};
+extern UART_PortObject uart1_port;
+
+/* ---- 业务层 ---- */
+struct AT8236_Object;
+
+struct AT8236_Object *App_GetBoard(void);
+uint8_t AT8236_SetSpeedArray(struct AT8236_Object *dev, const int16_t *speed);
+uint8_t AT8236_SetPwmArray(struct AT8236_Object *dev, const int16_t *pwm);
+uint8_t AT8236_Stop(struct AT8236_Object *dev);
+int32_t AT8236_GetEncoderTotal(const struct AT8236_Object *dev, uint8_t index);
+
+void    ChassisMotion_Hold(void);
+void    ChassisMotion_Stop(void);
+uint8_t ChassisMotion_MoveStraight(float dist_mm, float v_mms, uint32_t timeout_ms);
+uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t timeout_ms);
+
+void    DC_Motor_EmergencyStopAll(void);
+
+void    Lift_Stop(void);
+uint8_t Lift_SetHeight(float mm);
+
+void    Bucket_Disarm(void);
+bool    Bucket_IsArmed(void);
+uint8_t Bucket_SetAngle(uint16_t deg);
+
+#endif /* PORT_HOST_SHIM_H */
