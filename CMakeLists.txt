@@ -57,6 +57,7 @@ set(USER_APP_DIR      ${CMAKE_CURRENT_SOURCE_DIR}/User/APP)
 set(USER_DEVICE_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/User/Device)
 set(USER_MODULE_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/User/Module)
 set(USER_MIDDLE_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/User/Middleware)
+set(USER_TOOL_DIR     ${CMAKE_CURRENT_SOURCE_DIR}/User/Tool)
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
@@ -82,8 +83,15 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${USER_DEVICE_DIR}/Encode_motor/encoder_motor.c
     ${USER_DEVICE_DIR}/DC_Motor/dc_motor.c
     ${USER_DEVICE_DIR}/servo/servo.c
-    ${USER_DEVICE_DIR}/Tool/bt_vision/btdbg.c
     ${USER_DEVICE_DIR}/Tool/bt_vision/params_car.c
+
+    # ---- Tool: btdbg v1.3 SDK ----
+    ${USER_TOOL_DIR}/btdbg_core/btdbg_cobs.c
+    ${USER_TOOL_DIR}/btdbg_core/btdbg_crc16.c
+    ${USER_TOOL_DIR}/btdbg_core/btdbg_core.c
+    ${USER_TOOL_DIR}/port_example_car.c
+    ${USER_TOOL_DIR}/params_example_car.c
+    ${USER_TOOL_DIR}/wave0_weak_stubs.c
 
     # ---- Module ----
     ${USER_MODULE_DIR}/Chassis/chassis.c
@@ -107,6 +115,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${USER_DEVICE_DIR}/DC_Motor
     ${USER_DEVICE_DIR}/servo
     ${USER_DEVICE_DIR}/Tool/bt_vision
+    ${USER_TOOL_DIR}
+    ${USER_TOOL_DIR}/btdbg_core
     ${USER_MODULE_DIR}/Chassis
     ${USER_MODULE_DIR}/Elevating
     ${USER_MODULE_DIR}/Lift

@@ -1,0 +1,282 @@
+{
+  "source_repo": "sanyue-wy/bt-debug-visualizer",
+  "source_branch": "feat/bt24-ble-link",
+  "source_sha": "b072cef1b50c3e0d8fa658894431501f367cda84",
+  "source_file": "backend/bin/bt-debugd/tests/interop_golden.rs",
+  "protocol_version": "1.2",
+  "extraction": "read-only; repository not modified",
+  "format": {
+    "l2_hex": "L2 frame bytes without CRC: cmd, seq[, payload]",
+    "wire_hex": "COBS(l2 || crc16_be) || 0x00; CRC-16/IBM-3740 (poly 0x1021, init 0xFFFF)"
+  },
+  "notes": [
+    "L2 layout: request = cmd, seq, payload | response = cmd|0x80, seq, result, payload.",
+    "ResultCode: 0x00 accepted, 0x01 out-of-range, 0x02 unsupported_param (accepted is 0, not 1).",
+    "12 frames are byte-string literals asserted in interop_golden.rs (appendix A v1.2 set).",
+    "4 frames are read from fixtures/golden_*.bin by the same test file (phase-1 fixtures).",
+    "Every l2_hex was recovered by COBS-decoding wire_hex and verifying its CRC-16/IBM-3740.",
+    "Do not hand-edit: a mismatch means encoder/decoder drift from the firmware reference."
+  ],
+  "count": 16,
+  "goldens": [
+    {
+      "name": "list_req_index0",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x12 LIST",
+        "seq": 4,
+        "index": 0
+      },
+      "l2_hex": "12040000",
+      "wire_hex": "0312040103aecf00",
+      "crc16_be": "aecf"
+    },
+    {
+      "name": "list_resp_index0",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x92 LIST|resp",
+        "seq": 4,
+        "result": "0x00 accepted",
+        "total": 3,
+        "index": 0,
+        "id": "POS_KP",
+        "dtype": "float32",
+        "value": 2.4
+      },
+      "l2_hex": "9204000003000006504f535f4b50074019999a",
+      "wire_hex": "039204010203010f06504f535f4b50074019999a11bd00",
+      "crc16_be": "11bd"
+    },
+    {
+      "name": "list_req_index2",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x12 LIST",
+        "seq": 5,
+        "index": 2
+      },
+      "l2_hex": "12050002",
+      "wire_hex": "0312050402b9bd00",
+      "crc16_be": "b9bd"
+    },
+    {
+      "name": "list_resp_index2",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x92 LIST|resp",
+        "seq": 5,
+        "result": "0x00 accepted",
+        "total": 3,
+        "index": 2,
+        "id": "GYRO_FILT",
+        "dtype": "uint8",
+        "value": 1
+      },
+      "l2_hex": "92050000030002094759524f5f46494c540400000001",
+      "wire_hex": "0392050102030d02094759524f5f46494c54040101040138e000",
+      "crc16_be": "38e0"
+    },
+    {
+      "name": "list_req_index3_out_of_range",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x12 LIST",
+        "seq": 6,
+        "index": 3
+      },
+      "l2_hex": "12060003",
+      "wire_hex": "0312060403f0cc00",
+      "crc16_be": "f0cc"
+    },
+    {
+      "name": "list_resp_unsupported",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x92 LIST|resp",
+        "seq": 6,
+        "result": "0x02 UNSUPPORTED_PARAM",
+        "index": 3
+      },
+      "l2_hex": "920602",
+      "wire_hex": "06920602502100",
+      "crc16_be": "5021"
+    },
+    {
+      "name": "ping_req",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x02 PING",
+        "seq": 3,
+        "payload": "empty"
+      },
+      "l2_hex": "0203",
+      "wire_hex": "0502034b0e00",
+      "crc16_be": "4b0e"
+    },
+    {
+      "name": "ping_resp",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x82 PING|resp",
+        "seq": 3,
+        "result": "0x00 accepted",
+        "state": 1
+      },
+      "l2_hex": "82030001",
+      "wire_hex": "0382030401fde100",
+      "crc16_be": "fde1"
+    },
+    {
+      "name": "state_report",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x40 STATE",
+        "seq": 3,
+        "origin": "device",
+        "state": 6,
+        "reason": 4
+      },
+      "l2_hex": "40000604",
+      "wire_hex": "0240030604027e00",
+      "crc16_be": "007e"
+    },
+    {
+      "name": "heartbeat",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x42 HEARTBEAT",
+        "seq": 4,
+        "origin": "device",
+        "state": 1,
+        "t_ms": 2000
+      },
+      "l2_hex": "420001",
+      "wire_hex": "02420401af7000",
+      "crc16_be": "af70"
+    },
+    {
+      "name": "telemetry_ch1",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x41 TELEMETRY",
+        "seq": 2,
+        "origin": "device",
+        "ch": 1,
+        "ts_ms": 1234,
+        "values": [
+          90.0,
+          88.5,
+          180.0,
+          175.0,
+          42.0
+        ]
+      },
+      "l2_hex": "410001000004d20542b4000042b1000043340000432f000042280000",
+      "wire_hex": "02410201010604d20542b4010342b1010343340103432f01034228010316c700",
+      "crc16_be": "16c7"
+    },
+    {
+      "name": "telemetry_ch2",
+      "source": "docs/appendix-a-draft.md v1.2 (in-file literal in interop_golden.rs)",
+      "fields": {
+        "cmd": "0x41 TELEMETRY",
+        "seq": 2,
+        "origin": "device",
+        "ch": 2,
+        "ts_ms": 1234,
+        "values": [
+          0.5,
+          -0.25,
+          1.0
+        ]
+      },
+      "l2_hex": "410002000004d2033f000000be8000003f800000",
+      "wire_hex": "02410202010504d2033f010103be8001033f800103913d00",
+      "crc16_be": "913d"
+    },
+    {
+      "name": "hello_req",
+      "source": "phase-1 fixture golden_hello_req.bin (read by the same test file)",
+      "fields": {
+        "cmd": "0x01 HELLO",
+        "seq": 1
+      },
+      "l2_hex": "0101",
+      "wire_hex": "0501013e1f00",
+      "crc16_be": "3e1f",
+      "fixture_sha256": "65ccde32f062ea60f11db488150ab6d44a742b4fb7feccc71123e575bc1e7f7b"
+    },
+    {
+      "name": "hello_resp",
+      "source": "phase-1 fixture golden_hello_resp.bin (read by the same test file)",
+      "fields": {
+        "cmd": "0x81 HELLO|resp",
+        "seq": 1,
+        "result": "0x00 accepted",
+        "proto_ver": "0x0100",
+        "state": 1,
+        "uid": "1112131415161718191A1B1C",
+        "fw_ver": "0x0001",
+        "pset_ver": 7,
+        "rate": 50
+      },
+      "l2_hex": "8101000100011112131415161718191a1b1c00010000000732",
+      "wire_hex": "03810102010e011112131415161718191a1b1c02010101050732cae100",
+      "crc16_be": "cae1",
+      "fixture_sha256": "5b6094a0ed63f3a3303b468c426f4c6b5cf08c0cf8e7b5090293fb7f48d7be3a"
+    },
+    {
+      "name": "set_req",
+      "source": "phase-1 fixture golden_set.bin (read by the same test file)",
+      "fields": {
+        "cmd": "0x11 SET",
+        "seq": "per fixture",
+        "id": "POS_KP",
+        "dtype": "float32",
+        "value": 2.4
+      },
+      "l2_hex": "110206504f535f4b50074019999a",
+      "wire_hex": "11110206504f535f4b50074019999a21ef00",
+      "crc16_be": "21ef",
+      "fixture_sha256": "8159d33121b2b5b29b97e8280beb2522f0336e38ed09d58e4b3ad0dec37e4475"
+    },
+    {
+      "name": "set_resp",
+      "source": "phase-1 fixture golden_set_resp.bin (read by the same test file)",
+      "fields": {
+        "cmd": "0x91 SET|resp",
+        "seq": "per fixture",
+        "result": "0x00 accepted",
+        "id": "POS_KP",
+        "value": 2.4
+      },
+      "l2_hex": "91020006504f535f4b50074019999a",
+      "wire_hex": "0391020f06504f535f4b50074019999ab3b000",
+      "crc16_be": "b3b0",
+      "fixture_sha256": "5e64ec565559cf22351612168013a4f498b8d9ed4ca3e29714f8934d05eacd44"
+    }
+  ],
+  "fixtures": [
+    {
+      "file": "fixtures/golden_hello_req.bin",
+      "bytes": 6,
+      "sha256": "65ccde32f062ea60f11db488150ab6d44a742b4fb7feccc71123e575bc1e7f7b"
+    },
+    {
+      "file": "fixtures/golden_hello_resp.bin",
+      "bytes": 29,
+      "sha256": "5b6094a0ed63f3a3303b468c426f4c6b5cf08c0cf8e7b5090293fb7f48d7be3a"
+    },
+    {
+      "file": "fixtures/golden_set.bin",
+      "bytes": 18,
+      "sha256": "8159d33121b2b5b29b97e8280beb2522f0336e38ed09d58e4b3ad0dec37e4475"
+    },
+    {
+      "file": "fixtures/golden_set_resp.bin",
+      "bytes": 19,
+      "sha256": "5e64ec565559cf22351612168013a4f498b8d9ed4ca3e29714f8934d05eacd44"
+    }
+  ]
+}
