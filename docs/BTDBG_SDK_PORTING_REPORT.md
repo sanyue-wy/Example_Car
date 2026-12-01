@@ -86,6 +86,7 @@ git show btdbg-sdk-ready:docs/v13_golden_frames.json
    （`LIFT_KP`、`GEAR_RATIO`、`SERVO_MIN/MAX_DEG` 等）。**上位机参数面板会按 ID 匹配，必须对齐。**
 2. `0x32` 单轮语义：无 per-logical-wheel API，经 AT8236 板对象按 `CHASSIS_WHEEL_MAP` 单通道下发，
    其余通道置 0（单电机测试语义）。`motor_id=4`（升降）`mode=1/3` 无业务接口 → 回 `2`。
+   **⚠ 这条同时是一处协议偏差，见 §5.8。**
 3. `0x33` `duration_ms` 不阻塞，平滑插值交由 Bucket 模块；`clamped_deg` 按 `SERVO_MIN/MAX_DEG` 钳位。
 4. `save_param` 一律回 `3`（未接 pset flash 持久化）。
 5. 遥测 `0x11.output_pct`、`0x12.servo_tgt` 缺直读接口，暂发 0 / 当前角。
@@ -115,6 +116,38 @@ git show btdbg-sdk-ready:docs/v13_golden_frames.json
    `Release` 45332→38780、`Debug`/`Release` RAM 均 7896→5936。
    两处修复**均不改变** `docs/v13_golden_frames.json` 与 `docs/protocol-v1.3.md`
    的任何一个字节（已用导出器重跑并逐字节比对确认）。
+
+8. **`0x32` 升降：与 `protocol-v1.3.md` §3 原文不符（固件侧偏差，Wave 2 门禁未覆盖）**。
+   协议逐字承诺升降"支持 `0/1/2(位置 mm)/3(开环硬限幅 ±30%，未回零仅许向下，
+   受堵转 `0x11` 与软限位 `0x12` 保护)`"，固件实际只做到第 1 项的一半：
+
+   | 协议承诺 | 固件实际 |
+   | :--- | :--- |
+   | 支持 mode `0/1/2/3` | 只支持 `0`(停)/`2`(位置 mm)；`1`/`3` → `2 Unsupported` |
+   | "未回零仅许向下" | **无任何回零门** —— `Lift_SetHeight` 不查零点 |
+   | 受 `0x11` 堵转保护 | **运行期从不产生** —— 唯一上报路径 `DebugVision_SetFault()` 全仓无调用者 |
+   | 受 `0x12` 软限位保护 | 同上，**运行期从不产生** |
+
+   设备上实际唯一会推的故障是 `0x10`（`port_example_car.c:369` 的 300 ms 无编码器增长守卫）。
+   `0x11`/`0x12` 只存在于宿主测试与导出器里（它们直接调 `ReportFault`），**真机上不会出现**。
+
+   **连带影响**：上位机（bt）在被告知"固件是 `[0,2]`"后已把样例 Profile 从 `[0,1,2,3]`
+   收敛为 `[0,2]` —— 收敛到固件是对的，但**报告不得写成"与协议一致"**，偏差在固件侧。
+   协议修订项：见 §5.9。
+
+9. **协议真空清单（跨仓库一致性成本，建议并入 v1.3.1 增补）**：以下固件行为协议未写明，
+   上位机只能逐条对表发现，且多数是"静默生效"：
+
+   | 行为 | 固件实际 | 协议 |
+   | :--- | :--- | :--- |
+   | 底盘速度越界 | 钳到 `CHASSIS_V_MAX_MMS`=400，静默回 0 | 未写上限，**响应无回写字段** |
+   | 底盘直线速度低于 `CMOTION_MIN_V`=30 | 抬到 30 | 未写 |
+   | 底盘转向角速度低于 `CMOTION_MIN_W`=5 / 高于 `CHASSIS_W_MAX_DPS`=90 | 钳位 | 未写 |
+   | `0x34` 的 `speed` 单位 | **随 mode 变**：mode 1 = mm/s，mode 2 = **deg/s** | 未规定单位 |
+   | `0x34` 的 `value` 单位 | mode 1 = mm，mode 2 = deg | 未规定单位 |
+   | `timeout_ms == 0` | **自动估算** `(|target|/|speed|)*2+2s`，上限 60 s | 未写 |
+   | mode 编号 | **每条命令各自定义**（`0x32` mode 2 = 位置，`0x34` mode 2 = 转向） | 未说明不可移植 |
+   | 升降零点 | 上电位置即零点（`LIFT_ZERO_AT_POWERUP=1`）；btdbg 路径不回零 | 未写 |
 
 ## 6. 关键约束（后续改动勿破坏）
 
