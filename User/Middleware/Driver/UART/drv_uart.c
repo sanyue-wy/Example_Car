@@ -10,14 +10,46 @@
 #include "drv_uart.h"
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdbool.h>
 
 /* Private macros ------------------------------------------------------------*/
 
 #define UART_PORT_MAX 4U /* 按实际用到的串口数增删(本工程 F103 只有 USART1/2/3) */
 
+/* USART1 统一异步发送环(整帧入队, TXE/TC 中断出队, 严禁 DMA) */
+#define UART1_TX_RING_SIZE   (DRV_UART_TX_RING_SIZE)
+#define UART1_TX_RING_MASK   (UART1_TX_RING_SIZE - 1U)
+#define UART1_TX_HDR         2U      /* 每帧 2B 小端长度头, 供中断切帧 */
+#define UART1_TX_RESERVE     (DRV_UART_TX_RESERVE)
+#define UART1_TX_MAX_FRAME   256U    /* 单帧上限(1 帧 <= 256B, 入环前校验) */
+
+/* 由 btdbg 核心提供(链接期强实现覆盖 wave0 弱桩); 此处仅声明, 勿实现核心 */
+extern bool BtDbg_IsSessionActive(void);
+
 /* Private types -------------------------------------------------------------*/
 
+/**
+  * @brief  USART1 异步发送环
+  * @note   head 仅主循环在关中断临界区内推进(生产), tail 仅 TXE/TC 中断推进
+  *         (消费); 每帧 = [len_lo][len_hi][payload...], 整帧拷贝入队。
+  *         stage 为 HAL 中断发送的暂存缓冲, 借用它把环形缓冲里(可能回绕)
+  *         的整帧线性化后再交给 HAL_UART_Transmit_IT。
+  */
+typedef struct
+{
+  uint8_t           buf[UART1_TX_RING_SIZE];
+  volatile uint16_t head;    /* 生产指针(主循环写) */
+  volatile uint16_t tail;    /* 消费指针(中断写) */
+  volatile uint8_t  active;  /* 1: 有一帧正由 HAL 中断发送 */
+  volatile uint8_t  ready;   /* 1: 环与 huart1 已就绪 */
+  uint8_t           stage[UART1_TX_MAX_FRAME];
+} UART1_TxRing_t;
+
 /* Private variables ---------------------------------------------------------*/
+
+/* USART1 发送环实例(静态分配, 无堆操作) */
+static UART1_TxRing_t s_uart1_tx;
+
 
 /**
   ******************************************************************************
@@ -55,8 +87,107 @@ static UART_PortObject *UART_Port_FindByHandle(UART_HandleTypeDef *huart);
 static HAL_StatusTypeDef UART_Port_StartReceive(UART_PortObject *port);
 static uint8_t UART_PrintLock(void);
 static void UART_PrintUnlock(void);
+static void UART1_TxStartNext(void);
+static bool UART1_TxRingPush(const uint8_t *frame, uint16_t len, bool is_priority);
 
 /* Private functions ----------------------------------------------------------*/
+
+/**
+  * @brief  从发送环取出下一帧并启动 HAL 中断发送
+  * @note   必须在关中断或中断上下文中调用; 环空时清 active 标志
+  */
+static void UART1_TxStartNext(void)
+{
+  uint16_t tail = s_uart1_tx.tail;
+  uint16_t head = s_uart1_tx.head;
+  uint16_t len;
+  uint16_t p;
+  uint16_t i;
+
+  if (tail == head)
+  {
+    s_uart1_tx.active = 0U;     /* 环空: 传输空闲 */
+    return;
+  }
+
+  len  = (uint16_t)s_uart1_tx.buf[tail];
+  len |= (uint16_t)((uint16_t)s_uart1_tx.buf[(tail + 1U) & UART1_TX_RING_MASK] << 8);
+  p    = (uint16_t)((tail + UART1_TX_HDR) & UART1_TX_RING_MASK);
+
+  /* 把可能回绕的整帧线性化到 stage */
+  for (i = 0U; i < len; i++)
+  {
+    s_uart1_tx.stage[i] = s_uart1_tx.buf[(p + i) & UART1_TX_RING_MASK];
+  }
+  s_uart1_tx.tail = (uint16_t)((p + len) & UART1_TX_RING_MASK);
+
+  if (HAL_UART_Transmit_IT(&huart1, s_uart1_tx.stage, len) != HAL_OK)
+  {
+    s_uart1_tx.active = 0U;     /* 启动失败: 丢弃该帧, 不阻塞等待 */
+    return;
+  }
+  s_uart1_tx.active = 1U;
+}
+
+/**
+  * @brief  整帧入队(主循环生产; 关中断临界区保护 head/active)
+  * @param  frame       帧首地址
+  * @param  len         帧长
+  * @param  is_priority priority 帧可占用 128B 专用余量
+  * @retval true 已入队; false 参数非法或空间不足
+  */
+static bool UART1_TxRingPush(const uint8_t *frame, uint16_t len, bool is_priority)
+{
+  uint16_t need;
+  uint32_t primask;
+  uint16_t head;
+  uint16_t tail;
+  uint16_t used;
+  uint16_t free_bytes;
+  bool     ok = false;
+  uint16_t i;
+
+  if ((frame == NULL) || (len == 0U) || (len > UART1_TX_MAX_FRAME))
+  {
+    return false;
+  }
+  if (s_uart1_tx.ready == 0U)
+  {
+    return false;               /* 未就绪(USART1 未初始化) */
+  }
+
+  need = (uint16_t)(len + UART1_TX_HDR);
+
+  primask = __get_PRIMASK();
+  __disable_irq();              /* 临界区: 主循环写 / 中断读 head/tail */
+
+  head       = s_uart1_tx.head;
+  tail       = s_uart1_tx.tail;
+  used       = (uint16_t)((head - tail) & UART1_TX_RING_MASK);
+  free_bytes = (uint16_t)((UART1_TX_RING_SIZE - 1U) - used);
+
+  /* 普通帧必须为 priority 预留 128B; priority 帧可占用预留区 */
+  if (is_priority ? (free_bytes >= need)
+                  : (free_bytes >= (uint16_t)(need + UART1_TX_RESERVE)))
+  {
+    s_uart1_tx.buf[head] = (uint8_t)(len & 0xFFU);
+    s_uart1_tx.buf[(head + 1U) & UART1_TX_RING_MASK] = (uint8_t)(len >> 8);
+    for (i = 0U; i < len; i++)
+    {
+      s_uart1_tx.buf[(head + UART1_TX_HDR + i) & UART1_TX_RING_MASK] = frame[i];
+    }
+    s_uart1_tx.head = (uint16_t)((head + need) & UART1_TX_RING_MASK);
+
+    if (s_uart1_tx.active == 0U)
+    {
+      UART1_TxStartNext();      /* 空闲则立即启动; IRQ 仍关闭 */
+    }
+    ok = true;
+  }
+
+  __set_PRIMASK(primask);
+  return ok;
+}
 
 /**
   * @brief  打印忙标志加锁(中断安全, 不依赖 RTOS)
@@ -135,6 +266,34 @@ void Driver_UART1_Init(void)
   {
     Error_Handler();
   }
+
+  /* 发送环就绪: huart1 已 MX_xxx_Init, 此后文本/二进制统一走该环 */
+  s_uart1_tx.head   = 0U;
+  s_uart1_tx.tail   = 0U;
+  s_uart1_tx.active = 0U;
+  s_uart1_tx.ready  = 1U;
+}
+
+/**
+  * @brief  整帧异步入队(契约符号: 弱定义在 wave0_weak_stubs.c, 此处强实现)
+  * @note   见 drv_uart.h; 主循环上下文调用
+  */
+bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is_priority)
+{
+  return UART1_TxRingPush(frame, len, is_priority);
+}
+
+/**
+  * @brief  文本整段入队(带"会话互斥"门控)
+  * @note   建立 HELLO 会话后禁用纯文本, 保证 USART1 只发 btdbg 二进制帧
+  */
+bool DrvUart1_WriteTextAsync(const uint8_t *text, uint16_t len)
+{
+  if (BtDbg_IsSessionActive())
+  {
+    return false;               /* 会话已建立: 文本输出关闭 */
+  }
+  return UART1_TxRingPush(text, len, false);
 }
 
 /**
@@ -200,11 +359,11 @@ uint8_t UART_Port_Init(UART_PortObject *port, UART_HandleTypeDef *huart, const c
 }
 
 /**
-  * @brief  异步发送一帧数据(DMA 优先, 无 DMA 时用中断)
+  * @brief  异步发送一帧数据(USART1 走统一发送环; 其余端口中断发送, 严禁 DMA)
   * @param  port   端口对象
-  * @param  data   数据指针(发送期间须保持有效)
+  * @param  data   数据指针(USART1 入环即拷贝, 返回后可释放)
   * @param  length 长度
-  * @retval 0 成功; 1 参数错误; 2 发送失败(上一帧未发完/外设异常)
+  * @retval 0 成功; 1 参数错误; 2 发送失败(环空间不足/上一帧未发完/外设异常)
   */
 uint8_t UART_Port_Send(UART_PortObject *port, uint8_t *data, uint16_t length)
 {
@@ -215,15 +374,20 @@ uint8_t UART_Port_Send(UART_PortObject *port, uint8_t *data, uint16_t length)
     return 1;
   }
 
-  /* 本工程 USART1 未配 DMA, 退回中断发送; 两种模式都要求缓冲在发完前有效 */
-  if (port->huart->hdmatx != NULL)
+  /* USART1 统一走发送环: 整帧拷贝, 非阻塞, 严禁 DMA */
+  if (port == &uart1_port)
   {
-    status = HAL_UART_Transmit_DMA(port->huart, data, length);
+    if (!DrvUart1_WriteFrameAsync(data, length, false))
+    {
+      port->stats.tx_error++;
+      return 2;
+    }
+    port->stats.tx_count++;
+    return 0;
   }
-  else
-  {
-    status = HAL_UART_Transmit_IT(port->huart, data, length);
-  }
+
+  /* 其余端口(本工程实际未用): 仅中断发送, 发送侧严禁 DMA; 缓冲须在发完前有效 */
+  status = HAL_UART_Transmit_IT(port->huart, data, length);
 
   if (status != HAL_OK)
   {
@@ -286,7 +450,20 @@ int UART_Port_Printf(UART_PortObject *port, const char *fmt, ...)
       ret = (int)sizeof(s_print_buf) - 1; /* 超长截断 */
     }
 
-    if (HAL_UART_Transmit(port->huart, (uint8_t *)s_print_buf, (uint16_t)ret, 100U) != HAL_OK)
+    if (port == &uart1_port)
+    {
+      /* USART1: 整段文本整帧入发送环(非阻塞); HELLO 会话后自动禁用文本 */
+      if (DrvUart1_WriteTextAsync((const uint8_t *)s_print_buf, (uint16_t)ret))
+      {
+        port->stats.tx_count++;
+      }
+      else
+      {
+        port->stats.tx_error++;
+        ret = -1;
+      }
+    }
+    else if (HAL_UART_Transmit(port->huart, (uint8_t *)s_print_buf, (uint16_t)ret, 100U) != HAL_OK)
     {
       port->stats.tx_error++;
       ret = -1;
@@ -392,3 +569,17 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     port->stats.rx_error++;
   }
 }
+
+/**
+  * @brief  HAL 库 UART 发送完成回调(TC 中断, 驱动发送环出队)
+  * @note   USART1 每发完一环内一帧, 立即从句柄对应的发送环取出下一帧,
+  *         直到环空为止; USART2/3 由各自的 HAL 使用方式处理, 这里不干预
+  */
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (huart == &huart1)
+  {
+    UART1_TxStartNext();   /* 中断上下文, 继续出队 */
+  }
+}
+

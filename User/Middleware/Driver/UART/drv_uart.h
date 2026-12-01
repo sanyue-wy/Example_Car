@@ -16,6 +16,19 @@ extern "C" {
 /* Includes ------------------------------------------------------------------*/
 #include "usart.h"
 #include <stdint.h>
+#include <stdbool.h>
+
+/* Exported macros -----------------------------------------------------------*/
+
+/**
+  * USART1 统一异步发送环参数(整帧拷贝入队, TXE/TC 中断出队, 无 DMA)
+  * - DRV_UART_TX_RING_SIZE 必须是 2 的幂, 默认 1024B (>= 需求下限 512B)
+  * - DRV_UART_TX_RESERVE 为 ACK / CMD_STATE 等 priority 帧预留的专用余量
+  */
+#ifndef DRV_UART_TX_RING_SIZE
+#define DRV_UART_TX_RING_SIZE   1024u
+#endif
+#define DRV_UART_TX_RESERVE       128u   /* priority 帧专用余量 */
 
 /* Exported types ------------------------------------------------------------*/
 
@@ -87,6 +100,33 @@ uint8_t UART_Port_TxBusy(UART_PortObject *port);
 int    UART_Port_Printf(UART_PortObject *port, const char *fmt, ...);
 void   UART_Port_SetPeriodicTx(UART_PortObject *port, uint8_t *data, uint16_t length);
 void   UART_Port_Tick(void);
+
+/* ===========================================================================
+ * USART1 统一异步发送(整帧入环, TXE/TC 出队, 无 DMA)
+ * 契约符号 DrvUart1_WriteFrameAsync 在 User/Tool/wave0_weak_stubs.c 以弱符号
+ * 给出, 本文件提供强实现。主循环上下文调用; 中断里禁止调用。
+ * ===========================================================================*/
+
+/**
+  * @brief  整帧异步入队(整帧拷贝进发送环, 非阻塞)
+  * @param  frame       帧首地址(入队期间有效即可, 函数返回后可释放)
+  * @param  len         帧长(1..256)
+  * @param  is_priority true = ACK / CMD_STATE 等, 可占用 128B 专用余量;
+  *                     false = 普通遥测/文本, 需为 priority 预留 128B
+  * @retval true 已入队; false 参数非法/环空间不足(丢弃新帧, 不阻塞等待)
+  * @note   发送环满时丢弃新帧而非等待; priority 帧永远优先入队
+  */
+bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is_priority);
+
+/**
+  * @brief  把一段纯文本文本整段入队(自动应用"会话互斥"门控)
+  * @param  text 文本首地址
+  * @param  len  字节数
+  * @retval true 已入队; false 已建立 HELLO 会话(文本被禁用)或空间不足
+  * @note   当 BtDbg_IsSessionActive()==false 时允许文本输出(分层自检可用);
+  *         建立 HELLO 会话后自动禁用纯文本, USART1 只发 btdbg 二进制帧
+  */
+bool DrvUart1_WriteTextAsync(const uint8_t *text, uint16_t len);
 
 #ifdef __cplusplus
 }

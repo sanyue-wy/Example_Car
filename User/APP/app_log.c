@@ -20,7 +20,6 @@
 /* Private macros ------------------------------------------------------------*/
 
 #define APPLOG_BUF     48U     /* 单次格式化缓冲 */
-#define APPLOG_TX_TMO  10U     /* 阻塞发送超时(ms) */
 
 /* Private functions ---------------------------------------------------------*/
 
@@ -30,7 +29,9 @@ static void AppLog_Flush(const char *buf, uint16_t len)
     {
         return;
     }
-    (void)HAL_UART_Transmit(&huart1, (uint8_t *)buf, len, APPLOG_TX_TMO);
+    /* 非阻塞: 整段文本整帧入 USART1 发送环(替代原 HAL_UART_Transmit 阻塞发送);
+       BtDbg_IsSessionActive()==false 才允许文本, 建立 HELLO 会话后自动禁用 */
+    (void)DrvUart1_WriteTextAsync((const uint8_t *)buf, len);
 }
 
 /* 把无符号数按进制写进缓冲, 返回写入长度 */
