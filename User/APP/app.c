@@ -24,6 +24,7 @@
 #include "lift.h"
 #include "bucket.h"
 #include "drv_uart.h"
+#include "port_example_car.h"   /* 契约: BtDbg_IsWatchdogArmed / PortExampleCar_LocalEstop */
 #include "drv_tim.h"
 #include "usart.h"
 #include "main.h"
@@ -152,7 +153,9 @@ static void App_SetState(AppState_e st)
  * 启动按键(单键、单次、消抖)
  *============================================================================*/
 
-static bool App_StartKeyPressed(void)
+/* 纯边沿去抖: 只报"按下沿"一次, 不含任何启动态判断.
+   启动键与"运行中本地急停"两个语义共用本函数 (见 App_Run). */
+static bool App_StartKeyEdge(void)
 {
 #if (APP_START_KEY_FALLBACK == 1)
     /* 调试兜底: USART1 收到过任意字节即视为"按键"
@@ -801,7 +804,23 @@ void App_Run(void)
             /* 就绪: LED 慢闪, 所有执行器不输出 */
             App_LedWrite((uint8_t)(((now - s_app.state_ms) / READY_LED_BLINK_MS) & 1U));
 
-            if (!s_app.start_consumed && App_StartKeyPressed())
+            /* PB12 每轮只采一次边沿; 启动与急停两个语义共用该边沿, 避免重复消费 */
+            const bool key_edge = App_StartKeyEdge();
+
+#if (RUN_MODE == RUN_DEBUG)
+            /* RUN_DEBUG: 已启动或看门狗已武装时 PB12 变为"本地物理急停"(推 STATE(IDLE,0x08));
+               待启动态依然是启动键(下方 else-if). RUN_MATCH 下 key_is_estop 恒 false,
+               保持 PB12 = 比赛启动键语义不变. */
+            const bool key_is_estop = (s_app.start_consumed != 0U) || BtDbg_IsWatchdogArmed();
+#else
+            const bool key_is_estop = false;
+#endif
+
+            if (key_is_estop && key_edge)
+            {
+                PortExampleCar_LocalEstop();
+            }
+            else if (!s_app.start_consumed && key_edge)
             {
                 s_app.start_consumed = 1U;
                 s_app.run_start_ms   = HAL_GetTick();
