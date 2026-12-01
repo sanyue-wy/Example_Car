@@ -795,6 +795,20 @@ static uint8_t App_BeginHoming(void)
 
 void App_Run(void)
 {
+    /* PB12 每轮只采一次按下沿; "启动键"与"本地急停"两个语义共用该边沿. */
+    const bool key_edge = App_StartKeyEdge();
+
+#if (RUN_MODE == RUN_DEBUG)
+    /* 本地物理急停: 已启动或看门狗已武装时, PB12 按下沿 = 急停 (推 STATE(IDLE,0x08)).
+       在 switch 之前统一判定, 覆盖 APP_RUN/APP_FINISH 等一切执行器可动的状态
+       (若只放在 APP_READY 会在启动进入 APP_RUN 后失效 —— fail-open).
+       RUN_MATCH 下本块编译掉, PB12 只是比赛启动键. */
+    if ((s_app.start_consumed != 0U || BtDbg_IsWatchdogArmed()) && key_edge)
+    {
+        PortExampleCar_LocalEstop();
+    }
+#endif
+
     switch (s_app.state)
     {
         case APP_READY:
@@ -804,23 +818,7 @@ void App_Run(void)
             /* 就绪: LED 慢闪, 所有执行器不输出 */
             App_LedWrite((uint8_t)(((now - s_app.state_ms) / READY_LED_BLINK_MS) & 1U));
 
-            /* PB12 每轮只采一次边沿; 启动与急停两个语义共用该边沿, 避免重复消费 */
-            const bool key_edge = App_StartKeyEdge();
-
-#if (RUN_MODE == RUN_DEBUG)
-            /* RUN_DEBUG: 已启动或看门狗已武装时 PB12 变为"本地物理急停"(推 STATE(IDLE,0x08));
-               待启动态依然是启动键(下方 else-if). RUN_MATCH 下 key_is_estop 恒 false,
-               保持 PB12 = 比赛启动键语义不变. */
-            const bool key_is_estop = (s_app.start_consumed != 0U) || BtDbg_IsWatchdogArmed();
-#else
-            const bool key_is_estop = false;
-#endif
-
-            if (key_is_estop && key_edge)
-            {
-                PortExampleCar_LocalEstop();
-            }
-            else if (!s_app.start_consumed && key_edge)
+            if (!s_app.start_consumed && key_edge)
             {
                 s_app.start_consumed = 1U;
                 s_app.run_start_ms   = HAL_GetTick();
