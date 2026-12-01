@@ -26,9 +26,9 @@
         },
         {
             "name": "Match",
-            "inherits": "default",
+            "inherits": "Release",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "BTDBG_RUN_MODE": "RUN_MATCH"
             }
         }
     ],

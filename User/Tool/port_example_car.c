@@ -442,11 +442,9 @@ void PortExampleCar_LocalEstop(void)
 
 void PortExampleCar_ReportFault(uint8_t reason)
 {
-    /* reason: 0x10 无编码器反馈 / 0x11 堵转 / 0x12 软限位 */
-    if ((reason == BTDBG_R_FAULT_STALL) || (reason == BTDBG_R_FAULT_LIMIT))
-    {
-        port_hw_stop();
-    }
+    /* reason: 0x10 无编码器反馈 / 0x11 堵转 / 0x12 软限位.
+     * 任一故障都必须 fail-closed: 先硬件停机再上报, 杜绝"检出故障却不停执行器". */
+    port_hw_stop();
     if (s_core_inited)
     {
         BtDbg_SetState(BTDBG_ST_FAULT, reason);

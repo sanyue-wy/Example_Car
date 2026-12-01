@@ -61,15 +61,15 @@ const btdbg_param_t g_example_car_params[] = {
     BTDBG_PARAM("CHASSIS_ACC",     g_ec_chassis_acc,      BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   5000.0f),
 
     /* --- 铲斗舵机安全限位 --- */
-    BTDBG_PARAM("SERVO_MIN_DEG",   g_ec_servo_min_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   270.0f),
-    BTDBG_PARAM("SERVO_MAX_DEG",   g_ec_servo_max_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   270.0f),
+    BTDBG_PARAM("SERVO_MIN_DEG",   g_ec_servo_min_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,    0.0f,   270.0f),
+    BTDBG_PARAM("SERVO_MAX_DEG",   g_ec_servo_max_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,    0.0f,   270.0f),
 
     /* --- 机械常数 --- */
     BTDBG_PARAM("WHEEL_DIA_MM",    g_ec_wheel_dia_mm,     BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     1.0f,   200.0f),
     BTDBG_PARAM("GEAR_RATIO",      g_ec_gear_ratio,       BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     1.0f,   1000.0f),
 
     /* --- 诊断 / 保护开关 --- */
-    BTDBG_PARAM("FB_GUARD_EN",     g_ec_fb_guard_en,      BTDBG_U8,  BTDBG_RAM, BTDBG_W_ANY,      0.0f,   1.0f),
+    BTDBG_PARAM("FB_GUARD_EN",     g_ec_fb_guard_en,      BTDBG_U8,  BTDBG_RAM, BTDBG_W_IDLE,    0.0f,   1.0f),
     /* 轮序映射编号: 纯诊断量, 不可持久化 -> CMD_SAVE 命中本项必须回 3 (NotPersistable) */
     BTDBG_PARAM("WHEEL_MAP_ID",    g_ec_wheel_map_id,     BTDBG_U8,  BTDBG_RO,  BTDBG_W_ANY,      0.0f,   255.0f),
 };

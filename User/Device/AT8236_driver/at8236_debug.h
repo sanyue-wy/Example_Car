@@ -27,10 +27,6 @@ extern "C" {
 #define at8236_debug 0
 #endif
 
-#if (at8236_debug == 1) && (bt_vision_debug == 1)
-#error "at8236_debug and bt_vision_debug both bind USART2 (mutually exclusive)"
-#endif
-
 #if at8236_debug == 1
 void AT8236_Debug_Init(void);
 void AT8236_Debug_Run(uint32_t now);

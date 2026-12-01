@@ -8,6 +8,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "drv_uart.h"
+#include "debug_config.h"   /* DEBUG_VISION_ENABLE: 会话门控 & 符号裁剪 */
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -23,8 +24,15 @@
 #define UART1_TX_RESERVE     (DRV_UART_TX_RESERVE)
 #define UART1_TX_MAX_FRAME   256U    /* 单帧上限(1 帧 <= 256B, 入环前校验) */
 
-/* 由 btdbg 核心提供(链接期强实现覆盖 wave0 弱桩); 此处仅声明, 勿实现核心 */
+/* 会话门控: 仅在可视化通道打开时引用 btdbg 核心; 关闭时恒为"无会话".
+   btdbg 调用方必须包裹 #if (DEBUG_VISION_ENABLE == 1), 否则会无条件拉入
+   核心符号, 使 --gc-sections 无法裁剪 (见全局红线: Match 构建 nm 必须无 btdbg). */
+#if (DEBUG_VISION_ENABLE == 1)
 extern bool BtDbg_IsSessionActive(void);
+static bool uart1_session_active(void) { return BtDbg_IsSessionActive(); }
+#else
+static bool uart1_session_active(void) { return false; }
+#endif
 
 /* Private types -------------------------------------------------------------*/
 
@@ -289,7 +297,7 @@ bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is_priori
   */
 bool DrvUart1_WriteTextAsync(const uint8_t *text, uint16_t len)
 {
-  if (BtDbg_IsSessionActive())
+  if (uart1_session_active())
   {
     return false;               /* 会话已建立: 文本输出关闭 */
   }

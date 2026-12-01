@@ -30,10 +30,6 @@ extern "C" {
 #error "chassis_debug and at8236_debug both init the AT8236 board on USART2 (mutually exclusive)"
 #endif
 
-#if (chassis_debug == 1) && (bt_vision_debug == 1)
-#error "chassis_debug and bt_vision_debug both bind USART2 (mutually exclusive)"
-#endif
-
 #if chassis_debug == 1
 void Chassis_Debug_Init(void);
 void Chassis_Debug_Run(uint32_t now);

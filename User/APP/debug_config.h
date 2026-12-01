@@ -55,7 +55,7 @@
 #define chassis_debug       0   /* 7. 直行/转角标定, 车会跑! */
 #endif
 #ifndef test_4_debug
-#define test_4_debug        1  /* 第四次检查: 等 1s -> 前进 30cm -> 铲斗 135° 上下各 30° */
+#define test_4_debug        0  /* 第四次检查 (台架用, 默认关): 置 1 时比赛/Match 构建会 #error */
 #endif
 #ifndef script_debug
 #define script_debug        0   /* 8. 单段动作脚本试跑, 车会跑! */
@@ -96,20 +96,15 @@
  *    比赛中必须为 0, 且拔掉 HC-05 模块(规则 FAQ3/4, R21)。
  *============================================================================*/
 #ifndef DEBUG_VISION_ENABLE
-#define DEBUG_VISION_ENABLE     0
+#if (RUN_MODE == RUN_DEBUG)
+#define DEBUG_VISION_ENABLE     1   /* 调试固件: 默认打开 btdbg v1.3 可视化通道 */
+#else
+#define DEBUG_VISION_ENABLE     0   /* 比赛固件: 必须为 0 (规则 FAQ3/4, R21) */
+#endif
 #endif
 
-/* 可视化测试场景(仅 DEBUG_VISION_ENABLE==1 时生效, 定义在 debug_vision.h) */
-#define VISION_SCENE_LINK       1
-#define VISION_SCENE_WHEEL_SPD  1
-#define VISION_SCENE_LIFT_POS   2
-#define VISION_SCENE_STRAIGHT   3
-#define VISION_SCENE_SCRIPT     4
-#define VISION_SCENE_OBSERVE    5
-
-#ifndef VISION_SCENE
-#define VISION_SCENE            VISION_SCENE_LINK
-#endif
+/* v1.3: 旧的 VISION_SCENE 场景宏已随 debug_vision.c 重写移除
+ * (新接入直接走 port_example_car + btdbg 动作指令, 不再有"场景"概念). */
 
 /*==============================================================================
  * 编译期互斥检查
@@ -140,24 +135,7 @@
 #endif
 
 #if (RUN_MODE == RUN_MATCH) && (DEBUG_VISION_ENABLE == 1)
-#error "比赛模式禁止蓝牙调试(规则 FAQ3/4, R21): 请把 DEBUG_VISION_ENABLE 置 0 并拔掉 HC-05"
-#endif
-
-/* 会让电机/车运动的场景不能与 v1 的分层宏同时指挥电机 */
-#if (DEBUG_VISION_ENABLE == 1) && \
-    ((VISION_SCENE == VISION_SCENE_WHEEL_SPD) || \
-     (VISION_SCENE == VISION_SCENE_LIFT_POS)  || \
-     (VISION_SCENE == VISION_SCENE_STRAIGHT)  || \
-     (VISION_SCENE == VISION_SCENE_SCRIPT))
-#if (motor_open_debug == 1) || (motor_pid_debug == 1) || (lift_debug == 1) || \
-    (chassis_debug == 1) || (script_debug == 1) || (test_4_debug == 1)
-#error "debug_config.h: 可视化运动场景与分层运动宏会同时指挥电机, 只能留一个"
-#endif
-#endif
-
-/* 可视化场景取值检查 */
-#if (VISION_SCENE < VISION_SCENE_LINK) || (VISION_SCENE > VISION_SCENE_OBSERVE)
-#error "debug_config.h: VISION_SCENE 取值非法"
+#error "DEBUG_VISION_ENABLE must be 0 in RUN_MATCH"
 #endif
 
 #endif /* __DEBUG_CONFIG_H__ */

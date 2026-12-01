@@ -83,15 +83,12 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${USER_DEVICE_DIR}/Encode_motor/encoder_motor.c
     ${USER_DEVICE_DIR}/DC_Motor/dc_motor.c
     ${USER_DEVICE_DIR}/servo/servo.c
-    ${USER_DEVICE_DIR}/Tool/bt_vision/params_car.c
-
     # ---- Tool: btdbg v1.3 SDK ----
     ${USER_TOOL_DIR}/btdbg_core/btdbg_cobs.c
     ${USER_TOOL_DIR}/btdbg_core/btdbg_crc16.c
     ${USER_TOOL_DIR}/btdbg_core/btdbg_core.c
     ${USER_TOOL_DIR}/port_example_car.c
     ${USER_TOOL_DIR}/params_example_car.c
-    ${USER_TOOL_DIR}/wave0_weak_stubs.c
 
     # ---- Module ----
     ${USER_MODULE_DIR}/Chassis/chassis.c
@@ -114,7 +111,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${USER_DEVICE_DIR}/Encode_motor
     ${USER_DEVICE_DIR}/DC_Motor
     ${USER_DEVICE_DIR}/servo
-    ${USER_DEVICE_DIR}/Tool/bt_vision
     ${USER_TOOL_DIR}
     ${USER_TOOL_DIR}/btdbg_core
     ${USER_MODULE_DIR}/Chassis
@@ -127,6 +123,17 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
 )
+
+# btdbg v1.3 SDK 预设注入:
+#   -DBTDBG_RUN_MODE=RUN_MATCH : 比赛固件 (Match preset)。
+#   -DBTDBG_FORCE_VISION=1     : 强制打开可视化通道 (护栏负面测试用)。
+#                                 RUN_MATCH 下会触发 debug_config.h 的 #error, 编译失败。
+if(DEFINED BTDBG_RUN_MODE)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE RUN_MODE=${BTDBG_RUN_MODE})
+endif()
+if(BTDBG_FORCE_VISION)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DEBUG_VISION_ENABLE=1)
+endif()
 
 # 把 warning 当作可读信息打印, 但先不 -Werror(第三方 HAL 会产生告警)
 target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE

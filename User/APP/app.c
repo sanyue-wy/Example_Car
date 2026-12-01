@@ -798,11 +798,12 @@ void App_Run(void)
     /* PB12 每轮只采一次按下沿; "启动键"与"本地急停"两个语义共用该边沿. */
     const bool key_edge = App_StartKeyEdge();
 
-#if (RUN_MODE == RUN_DEBUG)
+#if (RUN_MODE == RUN_DEBUG) && (DEBUG_VISION_ENABLE == 1)
     /* 本地物理急停: 已启动或看门狗已武装时, PB12 按下沿 = 急停 (推 STATE(IDLE,0x08)).
        在 switch 之前统一判定, 覆盖 APP_RUN/APP_FINISH 等一切执行器可动的状态
        (若只放在 APP_READY 会在启动进入 APP_RUN 后失效 —— fail-open).
-       RUN_MATCH 下本块编译掉, PB12 只是比赛启动键. */
+       本块作为 btdbg 调用方, 按全局红线包裹 #if (DEBUG_VISION_ENABLE == 1):
+       通道关闭时 PB12 只是启动键, 同时保证 --gc-sections 能裁掉全部 btdbg 符号. */
     if ((s_app.start_consumed != 0U || BtDbg_IsWatchdogArmed()) && key_edge)
     {
         PortExampleCar_LocalEstop();
