@@ -91,7 +91,8 @@ const btdbg_param_t g_example_car_params[] = {
 
     /* 动作型参数: 写 1 -> 显式解除急停/故障锁存(执行后自动清回 0).
      * 安全设计: 急停锁存只能由操作员显式复位, 发运动指令**不会**顺带解除. */
-    BTDBG_PARAM("ESTOP_RESET",     g_ec_estop_reset,      BTDBG_U8,  BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1.0f),
+    BTDBG_PARAM("ESTOP_RESET",     g_ec_estop_reset,      BTDBG_U8,  BTDBG_RAM,
+                (BTDBG_W_IDLE | BTDBG_W(BTDBG_ST_FAULT)), 0.0f, 1.0f),
 
     /* --- 无陀螺仪航向保持 --- */
     BTDBG_PARAM("HEADING_KP",      g_ec_heading_kp,       BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   10.0f),

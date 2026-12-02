@@ -43,6 +43,8 @@ uint8_t AT8236_ConfigPID(struct AT8236_Object *dev, float kp, float ki, float kd
 uint8_t AT8236_SetUpload(struct AT8236_Object *dev, uint8_t enc_total,
                          uint8_t enc_delta, uint8_t speed);
 
+enum { CMOTION_IDLE = 0, CMOTION_RUN = 1, CMOTION_DONE = 2,
+       CMOTION_TIMEOUT = 3, CMOTION_FAULT = 4 };
 void    ChassisMotion_Hold(void);
 void    ChassisMotion_Stop(void);
 int     ChassisMotion_GetState(void);   /* ChassisMotionState_e */

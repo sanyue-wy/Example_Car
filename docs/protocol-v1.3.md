@@ -42,10 +42,12 @@
   * `7 = BadFrame`（帧格式/载荷长度错误）
   * `8 = UnknownCmd`（未知命令，或项目未注册对应动作回调）
   * `9 = Busy`（设备忙；`>= 9` 均视作忙）
-* **设备状态与 Reason 码（不新增 `ESTOP` 状态枚举；上位机 `config.sample/reason/` 须同步登记 `0x08`、`0x10`、`0x11`、`0x12`）**：
+* **设备状态与 Reason 码（不新增 `ESTOP` 状态枚举；上位机 `config.sample/reason/` 须同步登记 `0x08`、`0x09`、`0x10`、`0x11`、`0x12`；仅扩充 reason 取值，`CMD_STATE` 帧格式不变）**：
+  * `reason=0x00`：动作正常完成/到位 → 推 `CMD_STATE(IDLE, 0x00)`；它表示正常完成，不表示超时或急停；
   * `reason=0x02`：上位机 `CMD_ESTOP (0x31)` 急停 → 推 `CMD_STATE(IDLE, 0x02)`；
   * `reason=0x07`：`1500 ms` 断链看门狗急停 → 推 `CMD_STATE(IDLE, 0x07)`；
   * `reason=0x08`：**本地物理急停**（调试态运行中按下 PB12）→ 推 `CMD_STATE(IDLE, 0x08)`；
+  * `reason=0x09`：设备端动作 deadline 或底盘运动层内部超时 → 软停止并解除运动态，不锁存全局急停/故障，推 `CMD_STATE(IDLE, 0x09)`；与正常完成 `0x00` 和 `1500 ms` 看门狗急停 `0x07` 区分；
   * `reason=0x10`：**无编码器反馈超时**（300 ms 帧数无增长）→ 推 `CMD_STATE(FAULT, 0x10)`；
   * `reason=0x11`：**升降电机堵转** → 推 `CMD_STATE(FAULT, 0x11)`；
   * `reason=0x12`：**升降超出软限位** → 推 `CMD_STATE(FAULT, 0x12)`。

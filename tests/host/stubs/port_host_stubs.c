@@ -33,8 +33,8 @@ float  g_stub_lift_speed  = -1.0f;
 /*==============================================================================
  * HAL / USART1 整帧异步入队
  *============================================================================*/
-static uint32_t s_tick = 1000u;
-uint32_t HAL_GetTick(void) { return s_tick; }
+uint32_t g_stub_tick = 1000u;
+uint32_t HAL_GetTick(void) { return g_stub_tick; }
 
 bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is_priority)
 {
@@ -45,6 +45,8 @@ bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is_priori
 /*==============================================================================
  * USART1 端口 / 板对象
  *============================================================================*/
+int g_stub_at8236_stop_calls = 0;
+int32_t g_stub_encoder_total = 0;
 struct AT8236_Object { int dummy; };
 static struct AT8236_Object s_board;
 UART_PortObject uart1_port;
@@ -75,7 +77,8 @@ uint8_t AT8236_SetPwmArray(struct AT8236_Object *dev, const int16_t *pwm)
     g_stub_motor_speed_pct_last = stub_max_abs(pwm);
     return 0u;
 }
-uint8_t AT8236_Stop(struct AT8236_Object *dev) { (void)dev; return 0u; }
+uint8_t AT8236_Stop(struct AT8236_Object *dev)
+{ (void)dev; g_stub_at8236_stop_calls++; return 0u; }
 float   g_stub_chassis_kp = -1.0f;
 uint8_t AT8236_ConfigPID(struct AT8236_Object *dev, float kp, float ki, float kd)
 { (void)dev; (void)ki; (void)kd; g_stub_chassis_kp = kp; return 0u; }
@@ -84,14 +87,24 @@ uint8_t AT8236_SetUpload(struct AT8236_Object *dev, uint8_t a, uint8_t b, uint8_
 int32_t AT8236_GetEncoderTotal(const struct AT8236_Object *dev, uint8_t index)
 {
     (void)dev; (void)index;
-    return 0;
+    return g_stub_encoder_total;
 }
 
 /*==============================================================================
  * 业务层桩
  *============================================================================*/
-void ChassisMotion_Hold(void) { g_stub_hold_calls++; }
-void ChassisMotion_Stop(void) { g_stub_hold_calls++; }
+int g_stub_motion_state = CMOTION_IDLE;
+int g_stub_chassis_stop_calls = 0;
+void ChassisMotion_Hold(void)
+{
+    g_stub_hold_calls++;
+    g_stub_motion_state = CMOTION_IDLE;
+}
+void ChassisMotion_Stop(void)
+{
+    g_stub_chassis_stop_calls++;
+    if (g_stub_motion_state == CMOTION_RUN) { g_stub_motion_state = CMOTION_DONE; }
+}
 uint8_t ChassisMotion_MoveStraight(float dist_mm, float v_mms, uint32_t t)
 {
     (void)dist_mm; (void)v_mms; (void)t;
@@ -104,18 +117,20 @@ uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t t)
     g_stub_turn_calls++;
     return 0u;
 }
-int  g_stub_motion_state = 0;
 int  ChassisMotion_GetState(void) { return g_stub_motion_state; }
 void ChassisMotion_GetReport(ChassisMotionReport_t *out)
 { if (out != NULL) { out->target = 0.0f; out->achieved = 0.0f; } }
 static bool s_stub_estop;
-void DC_Motor_EmergencyStopAll(void) { s_stub_estop = true; }
+int g_stub_emergency_stop_calls = 0;
+void DC_Motor_EmergencyStopAll(void)
+{ s_stub_estop = true; g_stub_emergency_stop_calls++; }
 int  g_stub_chassis_enable_calls = 0;
 static bool s_stub_estop = false;
 void DC_Motor_ClearFaults(void) { s_stub_estop = false; }
 bool DC_Motor_IsEmergencyStopped(void) { return s_stub_estop; }
 void DC_Motor_Enable(int id, bool enable) { (void)id; if (enable) { g_stub_chassis_enable_calls++; } }
-void Lift_Stop(void) { }
+int g_stub_lift_stop_calls = 0;
+void Lift_Stop(void) { g_stub_lift_stop_calls++; }
 uint8_t Lift_SetHeight(float mm) { g_stub_lift_target = mm; return 0u; }
 uint8_t Lift_SetSpeedMmS(float mm_s) { g_stub_lift_speed = mm_s; return 0u; }
 int     g_stub_lift_zero_calls = 0;
@@ -133,7 +148,13 @@ uint8_t Bucket_SetAngle(uint16_t deg) { g_stub_bucket_angle = (int)deg; return 0
 /*==============================================================================
  * btdbg 核心桩
  *============================================================================*/
-void BtDbg_Init(const BtDbg_Config_t *cfg) { g_stub_cfg = cfg; }
+void BtDbg_Init(const BtDbg_Config_t *cfg)
+{
+    static BtDbg_Config_t s_cfg;
+
+    s_cfg = *cfg;
+    g_stub_cfg = &s_cfg;
+}
 void BtDbg_RxByte(uint8_t b) { (void)b; g_stub_rx_bytes++; }
 void BtDbg_Poll(void) { }
 bool BtDbg_IsSessionActive(void) { return false; }

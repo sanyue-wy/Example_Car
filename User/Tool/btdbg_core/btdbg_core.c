@@ -583,11 +583,7 @@ const btdbg_stats_t *BtDbg_GetStats(void) { return &g_stats; }
 
 void BtDbg_SetState(btdbg_state_t st, uint8_t reason)
 {
-    uint8_t f[4];
-    if (st == g_state) return;
-    g_state = st;
-    f[0] = BTDBG_EVT_STATE; f[1] = 0; f[2] = (uint8_t)st; f[3] = reason;
-    send_l2(f, 4, true);
+    emit_state(st, reason);
 }
 
 void BtDbg_SendTelemetry(uint8_t ch, const float *vals, uint16_t n)

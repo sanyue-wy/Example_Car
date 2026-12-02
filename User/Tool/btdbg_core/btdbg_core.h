@@ -94,6 +94,7 @@ enum {
 #define BTDBG_R_ESTOP_HOST     0x02  /* 上位机 CMD_ESTOP(0x31) */
 #define BTDBG_R_WDG_TIMEOUT    0x07  /* 1500ms 看门狗超时 */
 #define BTDBG_R_ESTOP_LOCAL    0x08  /* 本地物理急停 (PB12, 调试态运行中) */
+#define BTDBG_R_MOTION_TIMEOUT 0x09  /* 动作超时后软停止 */
 #define BTDBG_R_FAULT_NO_FB    0x10  /* 无编码器反馈超时 (300ms) */
 #define BTDBG_R_FAULT_STALL    0x11  /* 升降堵转 */
 #define BTDBG_R_FAULT_LIMIT    0x12  /* 升降软限位 */

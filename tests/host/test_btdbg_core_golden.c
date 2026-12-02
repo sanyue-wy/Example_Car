@@ -639,6 +639,20 @@ static void test_state_frame_set(void)
     check_state_frame(BTDBG_ST_FAULT, BTDBG_R_FAULT_LIMIT);    /* 0x12 */
 }
 
+static void test_same_state_reason_frame(void)
+{
+    uint8_t raw[4] = { BTDBG_EVT_STATE, 0x00u, (uint8_t)BTDBG_ST_IDLE,
+                       BTDBG_R_MOTION_TIMEOUT };
+    uint8_t wire[16];
+    size_t e;
+
+    g_name = "same_state_reason";
+    setup(&g_app, g_params, 3, 0);
+    BtDbg_SetState(BTDBG_ST_IDLE, BTDBG_R_MOTION_TIMEOUT);
+    e = test_wire_encode(raw, sizeof raw, wire, sizeof wire);
+    expect_cap(wire, e, "same_state_reason_frame");
+}
+
 /*==============================================================================
  * main
  *============================================================================*/
@@ -658,6 +672,7 @@ int main(int argc, char **argv)
     test_result_codes();
     test_watchdog();
     test_state_frame_set();
+    test_same_state_reason_frame();
 
     if (g_fail == 0) { printf("ALL PASS (%d goldens)\n", g_gn); return 0; }
     fprintf(stderr, "%d CHECK(s) FAILED\n", g_fail);
