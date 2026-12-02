@@ -108,9 +108,12 @@ int  g_stub_motion_state = 0;
 int  ChassisMotion_GetState(void) { return g_stub_motion_state; }
 void ChassisMotion_GetReport(ChassisMotionReport_t *out)
 { if (out != NULL) { out->target = 0.0f; out->achieved = 0.0f; } }
-void DC_Motor_EmergencyStopAll(void) { }
+static bool s_stub_estop;
+void DC_Motor_EmergencyStopAll(void) { s_stub_estop = true; }
 int  g_stub_chassis_enable_calls = 0;
-void DC_Motor_ClearFaults(void) { }
+static bool s_stub_estop = false;
+void DC_Motor_ClearFaults(void) { s_stub_estop = false; }
+bool DC_Motor_IsEmergencyStopped(void) { return s_stub_estop; }
 void DC_Motor_Enable(int id, bool enable) { (void)id; if (enable) { g_stub_chassis_enable_calls++; } }
 void Lift_Stop(void) { }
 uint8_t Lift_SetHeight(float mm) { g_stub_lift_target = mm; return 0u; }

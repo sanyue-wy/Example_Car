@@ -41,6 +41,7 @@ extern float   g_ec_motion_target;    /* 运动状态机最近一次的目标距
 extern float   g_ec_hold_count;       /* 底盘进入 HOLD 的次数(只读诊断) */
 extern float   g_ec_cmd_busy;         /* 底盘下发失败/忙的次数(只读诊断) */
 extern float   g_ec_task_count;       /* Chassis_Task 调用次数(只读诊断) */
+extern uint8_t g_ec_estop_reset;      /* 写 1 = 显式解除急停锁存(执行后自动回 0) */
 
 /* 无陀螺仪航向保持 (编码器里程计推算) */
 extern float   g_ec_heading_kp;       /* 航向环 Kp */

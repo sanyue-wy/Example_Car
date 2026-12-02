@@ -61,6 +61,7 @@ uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t timeout_ms);
 
 void    DC_Motor_EmergencyStopAll(void);
 void    DC_Motor_ClearFaults(void);
+bool    DC_Motor_IsEmergencyStopped(void);
 void    DC_Motor_Enable(int id, bool enable);
 
 void    Lift_Stop(void);

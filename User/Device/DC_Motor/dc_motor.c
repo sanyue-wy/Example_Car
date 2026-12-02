@@ -303,6 +303,11 @@ void DC_Motor_ClearFaults(void)
 /**
   * @brief  任一执行器堵转?
   */
+bool DC_Motor_IsEmergencyStopped(void)
+{
+    return s_estop_latched;
+}
+
 bool DC_Motor_AnyStall(void)
 {
     for (uint8_t i = 0; i < (uint8_t)DC_MOTOR_NUM; i++)

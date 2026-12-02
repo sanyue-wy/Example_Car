@@ -69,7 +69,7 @@ void PortExampleCar_GetLastMotorCmd(uint8_t *id, uint8_t *mode, float *target)
 }
 
 /* 定义在下方, 供 port_on_motor_ctrl / port_on_chassis_move 提前使用 */
-static void port_ensure_chassis_enabled(void);
+static uint8_t port_ensure_chassis_enabled(void);
 
 /* 0x32 单轮测试进行中: 此时必须**停掉** Chassis_Task 的周期下发, 否则它每 5ms
  * 发的 $spd:0 会把单轮指令覆盖掉(单轮是绕过底盘层直发驱动板的). */
@@ -215,7 +215,7 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
             {
                 return BTDBG_E_RANGE;
             }
-            port_ensure_chassis_enabled();     /* 否则 Chassis_Task 强制 HOLD */
+            if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
             s_single_wheel_active = 1u;        /* 底盘节拍停发, 否则 $spd:0 会覆盖本指令 */
             /* 驱动板 $spd 的符号与 $pwm 相反(底盘层用 CHASSIS_INVERT_MASK 补偿了),
              * 单轮直发不经过底盘层, 这里单独取反. 实测: 命令 +100 时实测 -151. */
@@ -230,7 +230,7 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
             {
                 return BTDBG_E_RANGE;
             }
-            port_ensure_chassis_enabled();     /* 否则 Chassis_Task 强制 HOLD */
+            if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
             s_single_wheel_active = 1u;        /* 同上 */
             arr[phys] = (int16_t)(target * PORT_AT8236_PWM_SCALE);
             (void)AT8236_SetPwmArray(board, arr);
@@ -335,7 +335,7 @@ static uint8_t port_on_chassis_move(uint8_t mode, float value,
     {
         uint8_t rc;
 
-        port_ensure_chassis_enabled();         /* 否则 Chassis_Task 强制 HOLD */
+        if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
         rc = port_map_cmotion_result(
             ChassisMotion_MoveStraight(value, spd, (uint32_t)timeout_ms));
         /* 端口级兜底: 即使运动层因里程计异常永远判不到位, 到 timeout 也强制停车 */
@@ -347,7 +347,7 @@ static uint8_t port_on_chassis_move(uint8_t mode, float value,
     {
         uint8_t rc;
 
-        port_ensure_chassis_enabled();         /* 否则 Chassis_Task 强制 HOLD */
+        if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
         rc = port_map_cmotion_result(
             ChassisMotion_Turn(value, spd, (uint32_t)timeout_ms));
         if (rc == BTDBG_OK) { port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u); }
@@ -482,10 +482,17 @@ static uint32_t s_reupload_at_ms = 0u;      /* 0 = 无需补发 */
 /* 底盘执行器默认是"禁用 + 强制 HOLD"的(App_InitDrivers 里关掉, 等启动键).
  * btdbg 通道没有启动键, 所以收到**显式运动指令**时解除急停锁存并整组使能;
  * 否则 0x34 会返回 result=0 但 Chassis_Task 把速度强制成 HOLD —— 车不动. */
-static void port_ensure_chassis_enabled(void)
+/* 返回 1 = 已使能可用; 0 = 急停锁存中, 拒绝(调用方回 4 State).
+ * 【安全】不再隐式解除急停锁存: 锁存只能由操作员显式写 ESTOP_RESET 清除,
+ * 否则"发一条运动指令"就等于把急停复位掉 —— 这正是自动评审指出的 fail-open. */
+static uint8_t port_ensure_chassis_enabled(void)
 {
-    DC_Motor_ClearFaults();                /* 解除 EmergencyStopAll 的锁存 */
+    if (DC_Motor_IsEmergencyStopped())
+    {
+        return 0u;                         /* 锁存中: 运动指令无效, 需显式复位 */
+    }
     DC_Motor_Enable(DC_MOTOR_FL, true);    /* id <= DC_MOTOR_RR 即整组底盘 */
+    return 1u;
 }
 
 static void port_apply_chassis_gains(void)
@@ -518,6 +525,15 @@ static void port_on_param_changed(const btdbg_param_t *p)
              strcmp(p->id, "CHASSIS_SPD_KD") == 0)
     {
         port_apply_chassis_gains();
+    }
+    else if (strcmp(p->id, "ESTOP_RESET") == 0)
+    {
+        /* 动作型参数: 写非 0 -> 显式解除急停锁存, 随即清回 0 */
+        if (g_ec_estop_reset != 0u)
+        {
+            DC_Motor_ClearFaults();
+            g_ec_estop_reset = 0u;
+        }
     }
     else if (strcmp(p->id, "LIFT_ZERO") == 0)
     {

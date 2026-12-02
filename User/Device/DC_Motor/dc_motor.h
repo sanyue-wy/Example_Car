@@ -112,6 +112,9 @@ void DC_Motor_ClearFaults(void);
  */
 bool DC_Motor_AnyStall(void);
 
+/** 急停锁存中? 锁存期间 Enable(true) 会被拒绝, 必须先 DC_Motor_ClearFaults(). */
+bool DC_Motor_IsEmergencyStopped(void);
+
 #ifdef __cplusplus
 }
 #endif

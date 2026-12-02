@@ -119,6 +119,12 @@ git show btdbg-sdk-ready:docs/v13_golden_frames.json
    模型；③ 整段在 `DEBUG_VISION_ENABLE` 门内，`nm` 确认 Match 镜像**无任何
    `PortExampleCar_*` 符号**，R11/R14/G27 不受影响。若将来要收紧，应新增显式 ARM 指令。
 
+   **(d) 已修复：运动指令隐式解除急停锁存（自动评审 [MEDIUM]）** —— 原实现
+   `port_ensure_chassis_enabled()` 每次收到运动指令都调用 `DC_Motor_ClearFaults()`，
+   等于**发一条运动指令就把急停复位掉**。现改为：锁存期间拒绝运动指令（回 `4 State`），
+   锁存只能由操作员显式写参数 `ESTOP_RESET=1` 清除（动作型参数，执行后自动回 0）。
+   这与 `LIFT_ZERO` 同一套机制，无需改协议。
+
    实测：`Debug` / `Release` / `Match` 三个 preset 的 `nm | grep -i btdbg` **均为空**；
    只有台架配置（`Debug` + 显式开关）有 14 个符号。`Debug` FLASH 52100→45468、
    `Release` 45332→38780、`Debug`/`Release` RAM 均 7896→5936。
