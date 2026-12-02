@@ -216,6 +216,22 @@ uint8_t Lift_SetHeight(float mm)
     return (Elevating_MoveTo(&s_lift, mm) == 0U) ? 0U : 1U;
 }
 
+uint8_t Lift_SetSpeedMmS(float mm_s)
+{
+    /* 原样透传: 0 接受 / 1 未初始化 / 2 超速度上限 */
+    return Elevating_SetSpeedMmS(&s_lift, mm_s);
+}
+
+void Lift_SetPosGains(float kp, float ki, float kd)
+{
+    Elevating_SetPosGains(&s_lift, kp, ki, kd);
+}
+
+void Lift_SetSpeedGains(float kp, float ki, float kd)
+{
+    Elevating_SetSpeedGains(&s_lift, kp, ki, kd);
+}
+
 float Lift_GetHeight(void)
 {
     return Elevating_GetPositionMm(&s_lift);
@@ -224,6 +240,26 @@ float Lift_GetHeight(void)
 float Lift_GetTarget(void)
 {
     return Elevating_GetTargetMm(&s_lift);
+}
+
+void Lift_SetZero(void)
+{
+    Elevating_SetZero(&s_lift);
+}
+
+float Lift_GetSpeedMmS(void)
+{
+    return Elevating_GetSpeedMmS(&s_lift);
+}
+
+int32_t Lift_GetCount(void)
+{
+    return EncoderMotor_GetCount(&s_lift.motor);
+}
+
+int16_t Lift_GetDuty(void)
+{
+    return EncoderMotor_GetDuty(&s_lift.motor);
 }
 
 bool Lift_HasReached(float mm, float tol)

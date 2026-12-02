@@ -26,6 +26,7 @@
 #include "dc_motor.h"
 #include "drv_encoder.h"
 #include "drv_uart.h"
+#include "port_example_car.h"   /* PortExampleCar_SingleWheelActive */
 #include "drv_tim.h"
 #include "at8236.h"
 #include "usart.h"
@@ -57,7 +58,9 @@ static uint32_t s_last_print_ms __attribute__((unused));
 /* 控制节拍实现标记: 某些层需要自己跑 Chassis_Task, 用一个宏统一开关 */
 #if (motor_open_debug == 1) || (motor_pid_debug == 1) || \
     (chassis_debug == 1)    || (script_debug == 1)    || \
-    (test_4_debug == 1)
+    (test_4_debug == 1)     || (DEBUG_VISION_ENABLE == 1)
+/* 可视化通道(0x32 轮速 / 0x34 底盘动作)同样要靠 Chassis_Task + ChassisMotion_Tick
+ * 推进, 否则指令被接受、状态机也建好了, 但轮子不会动. */
 #define DBG_NEED_CHASSIS_TICK  1
 #else
 #define DBG_NEED_CHASSIS_TICK  0
@@ -295,7 +298,7 @@ static float Debug_EncSpeedMmps(int32_t denc, uint32_t dt_ms)
 {
     const Chassis_Object *ch = App_GetChassis();
     float counts_per_rev = 4532.0f;   /* 11 线 x4 x103, 与 app_config.h 一致 */
-    float wheel_mm       = 67.0f;
+    float wheel_mm       = 60.0f;
 
     if (ch != NULL)
     {
@@ -675,7 +678,7 @@ static void Debug_Init(void)
     s_cstep    = CD_STRAIGHT1;
     s_turn_cnt = 0U;
     DBG("[chassis] [PASS] 直行 1000mm -> 原地转 90deg x4 -> 再直行 1000mm\r\n");
-    DBG("[chassis] 卷尺量实际距离: 新轮径 = 67 * 1000/实测\r\n");
+    DBG("[chassis] 卷尺量实际距离: 新轮径 = 60 * 1000/实测\r\n");
     (void)ChassisMotion_MoveStraight(1000.0f, CHASSIS_V_SLOW_MMS, 0U);
 }
 
@@ -1147,8 +1150,103 @@ void debug_init(void)
 #endif
 }
 
+#if defined(BTDBG_ENC_PROBE) && (BTDBG_ENC_PROBE == 1)
+#ifndef BTDBG_ENC_PROBE_SPEED
+#define BTDBG_ENC_PROBE_SPEED   5.0f      /* 恒速转动的线速度 mm/s (上限 13.5) */
+#endif
+
+/* 手工十进制输出: AppLog_Printf 的 %u 会把一行拆成两段, VOFA+ 解析不了一行 */
+static uint16_t enc_put_u32(char *b, uint32_t v)
+{
+    char    d[12];
+    uint8_t k = 0u;
+    uint8_t i;
+
+    if (v == 0u) { b[0] = '0'; return 1u; }
+    while (v > 0u) { d[k++] = (char)('0' + (v % 10u)); v /= 10u; }
+    for (i = 0u; i < k; i++) { b[i] = d[k - 1u - i]; }
+    return k;
+}
+
+static uint16_t enc_put_i32(char *b, int32_t v)
+{
+    if (v < 0) { b[0] = '-'; return (uint16_t)(1u + enc_put_u32(&b[1], (uint32_t)(-v))); }
+    return enc_put_u32(b, (uint32_t)v);
+}
+
+/* e=累计计数 s=实测速度x100 m=电机rps x1000 r=TIM2原始CNT i=PA0/PA1电平 */
+static void enc_probe_tick(uint32_t now_ms)
+{
+    static uint32_t s_next_ms = 0u;
+    static uint8_t  s_started = 0u;
+    char     b[72];
+    uint16_t n = 0u;
+
+    if (s_started == 0u)
+    {
+        s_started = 1u;
+        (void)Lift_SetSpeedMmS(BTDBG_ENC_PROBE_SPEED);
+    }
+
+    if ((int32_t)(now_ms - s_next_ms) < 0) { return; }
+    s_next_ms = now_ms + 20u;                      /* 50 Hz */
+
+    b[n++] = 'e'; b[n++] = ':'; n += enc_put_u32(&b[n], (uint32_t)Lift_GetCount());
+    b[n++] = ','; b[n++] = 's'; b[n++] = ':'; n += enc_put_i32(&b[n], (int32_t)(Lift_GetSpeedMmS() * 100.0f));
+    b[n++] = ','; b[n++] = 'm'; b[n++] = ':'; n += enc_put_i32(&b[n], (int32_t)(Lift_GetObject()->motor.rps * 1000.0f));
+    b[n++] = ','; b[n++] = 'r'; b[n++] = ':'; n += enc_put_u32(&b[n], (uint32_t)(TIM2->CNT & 0xFFFFu));
+    b[n++] = ','; b[n++] = 'i'; b[n++] = ':'; n += enc_put_u32(&b[n], (uint32_t)(GPIOA->IDR & 0x3u));
+    b[n++] = '\n';
+    b[n]   = '\0';
+    AppLog_Str(b);
+}
+#endif
+
 void debug_run(void)
 {
+#if defined(BTDBG_PIN_SCAN) && (BTDBG_PIN_SCAN == 1)
+    /* 【临时诊断】20 Hz 打印 GPIOA / GPIOB 的整端口输入电平(十六进制)。
+     * 用途: 不知道编码器 A/B 到底接在哪两个脚时, 一边慢慢转电机轴,
+     *       一边看哪个 bit 在跳 —— 跳的那个就是编码器引脚。
+     * 正常固件不定义该宏, 本段不参与编译。 */
+    {
+        static uint32_t s_next_ms = 0u;
+        uint32_t now_ms = HAL_GetTick();
+
+        if ((int32_t)(now_ms - s_next_ms) >= 0)
+        {
+            static const char hex[] = "0123456789ABCDEF";
+            char     b[32];
+            uint16_t n = 0u;
+            uint32_t idr[2];
+            uint8_t  k;
+
+            s_next_ms = now_ms + 50u;          /* 20 Hz */
+            idr[0] = (uint32_t)GPIOA->IDR;
+            idr[1] = (uint32_t)GPIOB->IDR;
+
+            for (k = 0u; k < 2u; k++)
+            {
+                int8_t sh;
+                b[n++] = (k == 0u) ? 'A' : 'B';
+                b[n++] = ':';
+                for (sh = 12; sh >= 0; sh -= 4)
+                {
+                    b[n++] = hex[(idr[k] >> sh) & 0xFu];
+                }
+                if (k == 0u) { b[n++] = ','; }
+            }
+            b[n++] = '\n';
+            b[n]   = '\0';
+            AppLog_Str(b);
+        }
+    }
+#endif
+
+#if defined(BTDBG_ENC_PROBE) && (BTDBG_ENC_PROBE == 1)
+    enc_probe_tick(HAL_GetTick());
+#endif
+
 #if (DEBUG_VISION_ENABLE == 1)
     DebugVision_Loop();
 #else
@@ -1163,6 +1261,10 @@ void Debug_ControlTick(void)
 
     if (ch != NULL)
     {
+        /* 【安全铁律】Chassis_Task 必须无条件运行 —— 它是唯一把 hold / $spd:0
+         * 真正落到驱动板的路径。曾经在"单轮测试"期间停掉它, 结果所有停止路径
+         * (到位、mode=0、急停、超时)都只置了标志而没人发送, 车按最后速度一直跑.
+         * 单轮 0x32 与底盘节拍共用同一条 $spd 指令, 后者会覆盖前者, 这是已知取舍. */
         Chassis_Task(ch, HAL_GetTick());
         ChassisMotion_Tick();
     }

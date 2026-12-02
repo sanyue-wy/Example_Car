@@ -33,6 +33,14 @@ extern int           g_stub_hold_calls;
 extern int           g_stub_bucket_angle;
 extern int           g_stub_bucket_armed;
 extern float         g_stub_motor_speed_pct_last;
+extern float         g_stub_lift_speed;
+extern float         g_stub_lift_pos_kp, g_stub_lift_spd_kp;
+extern float         g_ec_lift_pos_kp, g_ec_lift_spd_kp;
+
+/* 舵机行程来自参数默认值 (params_example_car.c)。不要写死数字: 换车/重新标定
+ * 时这两个值会变(曾为 0/270, 现车实测 90/180), 写死会让测试与实车脱节。 */
+extern float         g_ec_servo_min_deg;
+extern float         g_ec_servo_max_deg;
 
 int main(void)
 {
@@ -49,6 +57,13 @@ int main(void)
     assert(cfg->params != 0 && cfg->param_count >= 15u);
     assert(cfg->watchdog_ms == 1500u);
     assert(uart1_port.on_rx != 0);   /* USART1 RX 已挂 */
+
+    /* 参数表的环增益必须在 Init 时就下发到控制器, 否则整定改的是没人读的变量 */
+    assert(g_stub_lift_pos_kp == g_ec_lift_pos_kp);
+    assert(g_stub_lift_spd_kp == g_ec_lift_spd_kp);
+
+    /* 写参数应触发 on_param_changed 并再次下发 */
+    assert(cfg->on_param_changed != 0);
 
     app = cfg->app;
     assert(app->device_model != 0);
@@ -70,17 +85,18 @@ int main(void)
     assert(app->on_motor_ctrl(9u, 1u, 0.0f, 0u) == BTDBG_E_RANGE);
 
     /* --- 2b. 0x32 升降 --- */
-    assert(app->on_motor_ctrl(4u, 1u, 0.0f, 0u) == BTDBG_E_UNSUPPORTED);  /* 无速度环 */
-    assert(app->on_motor_ctrl(4u, 3u, 0.0f, 0u) == BTDBG_E_UNSUPPORTED);  /* 无开环 */
+    assert(app->on_motor_ctrl(4u, 1u, 6.5f, 0u) == BTDBG_OK);             /* 速度环(台架整定) */
+    assert(g_stub_lift_speed == 6.5f);
+    assert(app->on_motor_ctrl(4u, 3u, 0.0f, 0u) == BTDBG_E_UNSUPPORTED);  /* 开环仍未实现 */
     assert(app->on_motor_ctrl(4u, 2u, 20.0f, 0u) == BTDBG_OK);            /* 位置 OK */
 
     /* --- 2c. 0x33 舵机钳位 --- */
     g_stub_bucket_armed = 1;
     assert(app->on_servo_ctrl(0u, 999.0f, 0u, &clamped) == BTDBG_OK);
-    assert(clamped == 270.0f);            /* 上限 (g_ec_servo_max_deg) */
-    assert(g_stub_bucket_angle == 270);
+    assert(clamped == g_ec_servo_max_deg);                       /* 钳到上限 */
+    assert(g_stub_bucket_angle == (int)(g_ec_servo_max_deg + 0.5f));
     assert(app->on_servo_ctrl(0u, -10.0f, 0u, &clamped) == BTDBG_OK);
-    assert(clamped == 0.0f);              /* 下限 */
+    assert(clamped == g_ec_servo_min_deg);                       /* 钳到下限 */
     assert(app->on_servo_ctrl(7u, 100.0f, 0u, &clamped) == BTDBG_E_RANGE);  /* 非 0 号舵机 */
 
     /* --- 2d. 0x34 底盘 --- */

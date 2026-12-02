@@ -43,6 +43,11 @@ typedef struct {
 } dedup_t;
 
 static const BtDbg_Config_t *g_cfg;
+/* 配置副本: BtDbg_Init 必须拷贝, 不能只存调用方传入的指针 —— 调用方常常用的是
+ * 栈上对象(例如 PortExampleCar_Init 里的局部 BtDbg_Config_t), 函数返回后栈帧
+ * 被覆盖, g_cfg 就会指向垃圾, 随后 g_cfg->hal->get_tick_ms() 之类的间接调用
+ * 会跳到非法地址 -> HardFault(IACCVIOL). */
+static BtDbg_Config_t        g_cfg_store;
 
 static volatile uint16_t g_rx_head, g_rx_tail;
 static uint8_t  g_ring[BTDBG_RX_RING_SIZE];
@@ -503,7 +508,9 @@ static void frame_done(void)
  *============================================================================*/
 void BtDbg_Init(const BtDbg_Config_t *cfg)
 {
-    g_cfg = cfg;
+    if (cfg == NULL) { return; }
+    g_cfg_store = *cfg;          /* 拷贝, 不持有调用方的指针(见 g_cfg_store 注释) */
+    g_cfg = &g_cfg_store;
     g_rx_head = g_rx_tail = 0;
     g_acc_len = 0; g_acc_discard = 0;
     g_state = BTDBG_ST_IDLE;

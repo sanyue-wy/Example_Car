@@ -268,7 +268,10 @@ void HAL_TIM_Encoder_MspInit(TIM_HandleTypeDef* tim_encoderHandle)
     */
     GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1;
     GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    /* 编码器 A/B 输入用上拉: 部分编码电机是开漏输出, NOPULL 时收不到边沿
+     * (表现为"电机在转、计数不动"). 推挽输出的编码器接上拉也无副作用.
+     * 注意: 本文件由 CubeMX 生成, 重新生成会被覆盖 —— .ioc 里同样要改成 Pull-up. */
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /* USER CODE BEGIN TIM2_MspInit 1 */

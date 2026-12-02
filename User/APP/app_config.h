@@ -57,9 +57,9 @@ extern "C" {
  * 3. 机械参数
  *============================================================================*/
 
-/* 轮径(mm): JCA25-370-103K + 67mm 轮, 与 AT8236 默认配置一致。
- * 标定方法: chassis_debug 直行 1000mm, 实测走 1050mm -> 67 * 1000/1050 */
-#define WHEEL_DIAMETER_MM        67.0f
+/* 轮径(mm): 实测 Ø60mm(单位是 mm, 不是 60cm)。
+ * 标定方法: chassis_debug 直行 1000mm, 实测走 1050mm -> 60 * 1000/1050 */
+#define WHEEL_DIAMETER_MM        60.0f
 
 /* 编码器线数 / 倍频 / 减速比: 驱动板侧的配置, 主控只用来算 CPR
  * (AT8236 自己完成编码器解析并上报 mm/s 与累计计数) */
@@ -68,12 +68,14 @@ extern "C" {
 #define GEAR_RATIO               103.0f
 #define ENCODER_CPR              ((uint32_t)((float)ENCODER_PPR * ENCODER_MULT * GEAR_RATIO))
 
-/* 左右轮中心距(mm): 装车后实测, 用于里程计航向与原地转弧长换算。
+/* 左右轮中心距(mm): 实测车头方向左右两轮中心距 = 234mm,
+ * 用于里程计航向与原地转弧长换算。
  * 标定方法: chassis_debug 原地转 90deg x4, 实测角度偏差按比例修正 */
-#define TRACK_WIDTH_MM           150.0f
+#define TRACK_WIDTH_MM           234.0f
 
-/* 前后轴距(mm): 差速底盘不用, 保留给日志/后续扩展 */
-#define WHEEL_BASE_MM            120.0f
+/* 前后轴距(mm): 实测车尾到车头 = 235mm。
+ * 差速底盘运动学不用, 仅保留给日志/后续扩展 */
+#define WHEEL_BASE_MM            235.0f
 
 /* ---- 四轮逻辑位置 -> AT8236 通道(实车接线) ----
  * 映射本体放在 chassis_map.h(调试层也包含同一份, 避免两处不一致):
@@ -87,20 +89,27 @@ extern "C" {
  * 本车实测: 驱动板给正速度时四轮都朝车尾转, 整车上电后前进变后退,
  * 因此四位全置 1。若以后重接电机线/换驱动板后方向正常了, 改回 0x00。
  * 注意: 这里必须同时影响指令和编码器反馈, 只改一边会让直行闭环跑反。 */
-#define CHASSIS_INVERT_MASK      0x0FU
+/* 【2026-12-02 实机实测】开环(`0x32 mode=3`, 走 $pwm)前进正确; 但底盘闭环
+ * (`0x34`, 走 $spd)正速度时四个轮子**反向转** —— 说明驱动板 "$spd 的符号与
+ * $pwm 相反". 所以指令侧必须取反(invert_mask=0x0F), 而编码器跟着电机实际转向,
+ * 反馈侧不取反(0x00).
+ * 两个掩码**完全解耦**(Chassis_FeedbackSign 只看 feedback 掩码). */
+#define CHASSIS_INVERT_MASK           0x0FU   /* 指令侧逐轮换向 ($spd 符号与 $pwm 相反) */
+#define CHASSIS_FEEDBACK_INVERT_MASK  0x00U   /* 编码器反馈逐轮取反 (跟随实际转向) */
 
 /* ---- 升降丝杆 ---- */
-#define LIFT_SCREW_LEAD_MM       2.0f    /* 丝杆导程: 电机输出轴一圈 -> 平台 mm */
+/* 导程(mm/圈): 实测 电机输出轴(减速箱输出)转一圈 -> 平台上升 10mm。
+ * 改这里必须同步 elevating.c 的 ELEVATING_SCREW_LEAD_MM(位置反馈靠它换算)。 */
+#define LIFT_SCREW_LEAD_MM       10.0f
 #define LIFT_ENCODER_PPR         11
 #define LIFT_ENCODER_MULT        4
 #define LIFT_GEAR_RATIO          103.0f
 #define LIFT_HAS_HOME_SWITCH     0       /* 0: 无下限位, 用堵转回零(低速小占空比) */
 
 /* 升降行程(mm), 以回零后的零点为 0, 向上为正。
- * 取值来源: 现有 elevating.c 的 ELEVATING_MAX_MM = 200, 与丝杆实际行程一致;
- * 若换了长行程丝杆, 改这里并同步 elevating.c 的软限位。
- * @note 200mm < 中间平台台面 262mm, 所以本车默认够不到中间平台(见 §10)。 */
-#define LIFT_TRAVEL_MAX_MM       200.0f
+ * 实测丝杆有效行程 0~253mm。改这里必须同步 elevating.c 的 ELEVATING_MAX_MM(软限位)。
+ * @note 253mm < 中间平台台面 262mm, 所以本车仍够不到中间平台(见 §10)。 */
+#define LIFT_TRAVEL_MAX_MM       253.0f
 
 /*==============================================================================
  * 4. 引脚 / 定时器映射 (与 CubeMX 实际配置一一对应, 改动需同步 .ioc)
@@ -207,7 +216,7 @@ extern "C" {
 #define LIFT_H_LEVEL1            20.0f   /* 放下层平台区 */
 /* 放中间平台: 铲斗底需高于 MID_PLATFORM_TOP_MM(262) + 余量。
  * 注意: 该值必须 <= LIFT_TRAVEL_MAX_MM, 否则本车物理上够不到(守卫在 §11)。
- * 当前行程 200mm 时 LIFT_H_LEVEL2 不可达 -> STRATEGY_LEVEL2_ENABLE 必须为 0。 */
+ * 当前行程 253mm 时 LIFT_H_LEVEL2 仍不可达 -> STRATEGY_LEVEL2_ENABLE 必须为 0。 */
 #define LIFT_H_LEVEL2            300.0f
 #define LIFT_ARRIVE_TOL_MM       5.0f    /* L2 判定"真的升到位"的容差 */
 
@@ -220,15 +229,26 @@ extern "C" {
 #define LIFT_ZERO_AT_POWERUP     1
 
 /*==============================================================================
- * 8. 舵机角度 (度; 0~270 舵机, 500us~2500us)。实测后修改。
+ * 8. 舵机角度 (度; 0~270 舵机, 500us~2500us, 角度与脉宽线性对应)。
+ *
+ *  【本车实测机械行程】铲斗摇臂只能 向上 45° / 向下 45°:
+ *      - 中位(水平)          = 135°  (1500us)
+ *      - 向上极限(向上 45°)  = 180°
+ *      - 向下极限(向下 45°)  = 90°
+ *  即**可用命令角只有 90~180°**, 下面所有姿态都必须落在这个区间内。
+ *
+ *  ★ 若实测发现"命令角变大反而向下"(摇臂/舵盘装反), 只需把 DUMP 与 STOW
+ *    的角度对调(180 <-> 90), 不要改 servo.c 的脉宽换算。
+ *  ★ 下面给的是"姿态标称角", 真实位置等你用 servo_debug 量好再微调;
+ *    改完直接重新编译即可, 不用动任何 .c 文件。
  *============================================================================*/
-#define BUCKET_ANG_STOW          20
-#define BUCKET_ANG_SCOOP         120
-#define BUCKET_ANG_CARRY         135
-#define BUCKET_ANG_DUMP          200
+#define BUCKET_ANG_STOW          90      /* 收/安全位: 向下 45°(向下极限) */
+#define BUCKET_ANG_SCOOP         110     /* 挖取: 中位偏下(待 servo_debug 校准) */
+#define BUCKET_ANG_CARRY         135     /* 运输: 水平中位 0° */
+#define BUCKET_ANG_DUMP          180     /* 倾倒: 向上 45°(向上极限) */
 #define BUCKET_MOVE_MS           400U     /* 舵机无反馈, 固定等待判到位 */
 
-/* 调零角度: 270° 舵机的行程中点, 135° = 1500us。
+/* 调零角度: 270° 舵机的行程中点(水平中位), 135° = 1500us。
  * 装摇臂/调零时让舵机停在这里, 机械位置装好后再改回正式角度。 */
 #define BUCKET_ANG_ZERO          135
 /* 舵机启动前的保持角 */
@@ -267,7 +287,7 @@ extern "C" {
  * 10. 策略
  *============================================================================*/
 /* 中间平台方案(每块 +10 而非 +5)。
- * 本车升降有效行程 200mm < 中间平台台面 262mm, 物理上够不到 -> 默认关闭,
+ * 本车升降有效行程 253mm < 中间平台台面 262mm, 物理上够不到 -> 默认关闭,
  * 保底走 L1(下层平台区)。换长行程丝杆后:
  *   LIFT_TRAVEL_MAX_MM >= LIFT_H_LEVEL2 且本宏置 1, §11 的守卫会放行。 */
 #define STRATEGY_LEVEL2_ENABLE   0

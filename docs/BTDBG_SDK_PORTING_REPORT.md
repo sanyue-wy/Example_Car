@@ -111,6 +111,14 @@ git show btdbg-sdk-ready:docs/v13_golden_frames.json
       副作用，已去掉）。台架联调须自行显式加：
       `cmake --preset Debug -DBTDBG_FORCE_VISION=TRUE`（configure 一次即可）。
 
+   **(c) 已接受：舵机自动武装（自动评审 [MEDIUM] 留档）** —— 为让台架能整定舵机，
+   `port_on_servo_ctrl` 在收到 `0x33` 时若 `Bucket_IsArmed()==0` 会自动 `Bucket_Arm()`
+   （`PortExampleCar_Init` 也 Arm 一次）。这确实移除了"未 Arm 不许输出"的联锁。
+   接受理由：① 本通道没有单独的 Arm 指令，严格 deny-by-default 会让一次看门狗超时
+   就使舵机永久不可控；② 该通道本身已是无鉴权动作通道（见 (a)），自动武装不改变威胁
+   模型；③ 整段在 `DEBUG_VISION_ENABLE` 门内，`nm` 确认 Match 镜像**无任何
+   `PortExampleCar_*` 符号**，R11/R14/G27 不受影响。若将来要收紧，应新增显式 ARM 指令。
+
    实测：`Debug` / `Release` / `Match` 三个 preset 的 `nm | grep -i btdbg` **均为空**；
    只有台架配置（`Debug` + 显式开关）有 14 个符号。`Debug` FLASH 52100→45468、
    `Release` 45332→38780、`Debug`/`Release` RAM 均 7896→5936。
@@ -123,7 +131,7 @@ git show btdbg-sdk-ready:docs/v13_golden_frames.json
 
    | 协议承诺 | 固件实际 |
    | :--- | :--- |
-   | 支持 mode `0/1/2/3` | 只支持 `0`(停)/`2`(位置 mm)；`1`/`3` → `2 Unsupported` |
+   | 支持 mode `0/1/2/3` | `0`(停)/`1`(速度 mm/s，台架整定用)/`2`(位置 mm)；**`3`(开环 %) 仍回 `2 Unsupported`** |
    | "未回零仅许向下" | **无任何回零门** —— `Lift_SetHeight` 不查零点 |
    | 受 `0x11` 堵转保护 | **运行期从不产生** —— 唯一上报路径 `DebugVision_SetFault()` 全仓无调用者 |
    | 受 `0x12` 软限位保护 | 同上，**运行期从不产生** |

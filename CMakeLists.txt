@@ -136,6 +136,23 @@ endif()
 if(BTDBG_FORCE_VISION)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DEBUG_VISION_ENABLE=1)
 endif()
+# 临时诊断: 上电后每秒往 USART1 发一串 ASCII 信标, 用于单独判断 MCU->模块 方向.
+# 正常构建不定义; 仅排查链路时 -DBTDBG_BOOT_BEACON=1.
+if(BTDBG_BOOT_BEACON)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BTDBG_BOOT_BEACON=1)
+endif()
+# 临时诊断: 50 Hz 用 FireWater 格式(name:value)打印升降编码器计数, 供 VOFA+ 采集.
+if(BTDBG_ENC_PROBE)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BTDBG_ENC_PROBE=1)
+endif()
+# 临时诊断: 20 Hz 打印 GPIOA/GPIOB 整端口输入电平, 用于定位编码器 A/B 到底接在哪两个脚.
+if(BTDBG_PIN_SCAN)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BTDBG_PIN_SCAN=1)
+endif()
+# 临时诊断: 上电时让 AT8236 驱动板恢复出厂设置($flash_reset#), 清除被持久化的错误配置.
+if(BTDBG_BOARD_RESET)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BTDBG_BOARD_RESET=1)
+endif()
 
 # 把 warning 当作可读信息打印, 但先不 -Werror(第三方 HAL 会产生告警)
 target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE

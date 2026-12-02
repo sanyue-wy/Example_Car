@@ -132,7 +132,9 @@ typedef struct
   float    linear_deadband_mmps;   /* 线速度输入死区 */
   float    angular_deadband_dps;   /* 角速度输入死区 */
 
-  uint8_t  invert_mask;            /* 逐轮换向, bit0=左前 ... bit3=右后(逻辑轮序) */
+  uint8_t  invert_mask;            /* 逐轮换向(只作用于**指令**), bit0=左前 ... bit3=右后 */
+  uint8_t  feedback_invert_mask;   /* 逐轮反馈取反(只作用于**编码器**); 用于
+                                    * "开环前进正确但编码器方向反了"的情况 */
   uint8_t  wheel_map[CHASSIS_MOTOR_NUM]; /* 逻辑轮序 -> 物理通道, 0=M1 ... 3=M4 */
 
   uint32_t command_period_ms;      /* 控制指令下发周期(驱动板保持型指令) */

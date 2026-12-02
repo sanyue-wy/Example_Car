@@ -79,6 +79,15 @@ static float Chassis_WheelSign(const Chassis_Object *chassis, uint8_t index)
   return (((chassis->cfg.invert_mask >> index) & 0x01U) != 0U) ? -1.0f : 1.0f;
 }
 
+/* 反馈(编码器)侧的逐轮符号 —— **只由 feedback_invert_mask 决定**, 与指令掩码无关.
+ * 两个掩码必须完全解耦: 指令侧因为 "$spd 的符号与 $pwm 相反" 需要取反,
+ * 而编码器跟着电机实际转向走, 通常不需要取反. 若把指令符号乘进来, 改指令方向
+ * 会顺带把里程计也翻一次(之前就是这么错位的). */
+static float Chassis_FeedbackSign(const Chassis_Object *chassis, uint8_t index)
+{
+  return (((chassis->cfg.feedback_invert_mask >> index) & 0x01U) != 0U) ? -1.0f : 1.0f;
+}
+
 /**
   * @brief  wheel_map 必须是 0~3 的一个排列, 否则两侧轮会互相覆盖
   */
@@ -320,10 +329,11 @@ static void Chassis_UpdateFeedback(Chassis_Object *chassis, uint32_t now_ms)
   chassis->feedback = fb;
   chassis->feedback_valid = 1U;
 
-  s0 = Chassis_WheelSign(chassis, 0U);
-  s1 = Chassis_WheelSign(chassis, 1U);
-  s2 = Chassis_WheelSign(chassis, 2U);
-  s3 = Chassis_WheelSign(chassis, 3U);
+  /* 反馈/里程计用**反馈**符号(指令符号 × 反馈取反掩码), 与指令侧解耦 */
+  s0 = Chassis_FeedbackSign(chassis, 0U);
+  s1 = Chassis_FeedbackSign(chassis, 1U);
+  s2 = Chassis_FeedbackSign(chassis, 2U);
+  s3 = Chassis_FeedbackSign(chassis, 3U);
 
   left  = ((fb.wheel_speed_mmps[0] * s0) + (fb.wheel_speed_mmps[1] * s1)) * 0.5f;
   right = ((fb.wheel_speed_mmps[2] * s2) + (fb.wheel_speed_mmps[3] * s3)) * 0.5f;
@@ -408,8 +418,8 @@ void Chassis_DefaultConfig(Chassis_Config_t *cfg)
 
   memset(cfg, 0, sizeof(*cfg));
   cfg->name                 = "CHASSIS";
-  cfg->track_width_mm       = 150.0f;
-  cfg->wheel_diameter_mm    = 67.0f;
+  cfg->track_width_mm       = 234.0f;
+  cfg->wheel_diameter_mm    = 60.0f;
   cfg->counts_per_rev       = 4532U; /* 11 线 × 4 倍频 × 103 减速比 */
   cfg->max_linear_mmps      = 300.0f;
   cfg->max_angular_dps      = 180.0f;
@@ -419,6 +429,7 @@ void Chassis_DefaultConfig(Chassis_Config_t *cfg)
   cfg->linear_deadband_mmps = 5.0f;
   cfg->angular_deadband_dps = 2.0f;
   cfg->invert_mask          = 0x00U;
+  cfg->feedback_invert_mask = 0x00U;
   for (uint8_t i = 0U; i < CHASSIS_MOTOR_NUM; i++)
   {
     cfg->wheel_map[i] = i;   /* 默认: 逻辑轮序 = 驱动板 M1~M4 */

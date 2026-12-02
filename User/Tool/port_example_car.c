@@ -52,7 +52,33 @@ extern bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is
  *============================================================================*/
 static uint8_t  s_core_inited = 0u;          /* BtDbg_Init 是否已调用 */
 static uint8_t  s_motion_active = 0u;        /* 有带 timeout 的动作在跑 */
+static uint8_t  s_motion_is_chassis = 0u;    /* 当前动作是否由底盘轮驱动(FB 守卫只对底盘有效) */
 static uint32_t s_motion_deadline_ms = 0u;
+
+/* 最近一次 0x32 的目标电机/模式/目标值 —— 0x11 单电机波形通道跟随它。
+ * 协议 §4: 0x11 在"激活 0x32 时"上报, 语义就是"当前被控的那台电机". */
+static uint8_t  s_last_motor_id     = 0xFFu;  /* 0xFF = 还没收到过 0x32 */
+static uint8_t  s_last_motor_mode   = 0u;
+static float    s_last_motor_target = 0.0f;
+
+void PortExampleCar_GetLastMotorCmd(uint8_t *id, uint8_t *mode, float *target)
+{
+    if (id != NULL)     { *id = s_last_motor_id; }
+    if (mode != NULL)   { *mode = s_last_motor_mode; }
+    if (target != NULL) { *target = s_last_motor_target; }
+}
+
+/* 定义在下方, 供 port_on_motor_ctrl / port_on_chassis_move 提前使用 */
+static void port_ensure_chassis_enabled(void);
+
+/* 0x32 单轮测试进行中: 此时必须**停掉** Chassis_Task 的周期下发, 否则它每 5ms
+ * 发的 $spd:0 会把单轮指令覆盖掉(单轮是绕过底盘层直发驱动板的). */
+static uint8_t s_single_wheel_active = 0u;
+
+bool PortExampleCar_SingleWheelActive(void)
+{
+    return (s_single_wheel_active != 0u);
+}
 
 /* 硬件停机: 非阻塞, 只置请求, 由各模块 Task 完成实际输出. */
 static void port_hw_stop(void)
@@ -62,6 +88,17 @@ static void port_hw_stop(void)
     Lift_Stop();                   /* 升降输出 0 */
     Bucket_Disarm();               /* 停止舵机 PWM 输出 */
     s_motion_active = 0u;
+
+    /* 【安全兜底】上面几条都只是置标志, 真正发帧要等 Chassis_Task 的下一拍.
+     * 这里直接补一帧停机到驱动板, 不依赖任何状态机 —— 停车路径不允许有单点. */
+    {
+        AT8236_Object *board = App_GetBoard();
+
+        if (board != NULL)
+        {
+            (void)AT8236_Stop(board);
+        }
+    }
 }
 
 #if (DEBUG_VISION_ENABLE == 1)
@@ -116,7 +153,8 @@ static uint8_t port_map_cmotion_result(uint8_t rc)
     return BTDBG_E_UNSUPPORTED;
 }
 
-static void port_arm_motion_timeout(uint32_t now_ms, uint16_t timeout_ms)
+static void port_arm_motion_timeout(uint32_t now_ms, uint16_t timeout_ms,
+                                    uint8_t is_chassis)
 {
     if (timeout_ms == 0u)
     {
@@ -125,7 +163,10 @@ static void port_arm_motion_timeout(uint32_t now_ms, uint16_t timeout_ms)
     }
     else
     {
-        s_motion_active = 1u;
+        s_motion_active     = 1u;
+        /* FB 守卫累加的是 4 路底盘编码器, 只有底盘动作才可能让它增长;
+         * 升降/舵机动作必须置 0, 否则 "到位后保持不动" 会被误判成 0x10 无反馈. */
+        s_motion_is_chassis = is_chassis;
         s_motion_deadline_ms = now_ms + (uint32_t)timeout_ms;
     }
 }
@@ -144,6 +185,11 @@ static uint8_t port_on_estop(void)
 static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
                                   float target, uint16_t timeout_ms)
 {
+    /* 记录"当前被控电机", 供 0x11 波形通道跟随(协议 §4) */
+    s_last_motor_id     = motor_id;
+    s_last_motor_mode   = mode;
+    s_last_motor_target = target;
+
     if (motor_id <= 3u)
     {
         struct AT8236_Object *board = App_GetBoard();
@@ -159,6 +205,7 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
         {
         case 0u:   /* 停 */
             (void)AT8236_Stop(board);
+            s_single_wheel_active = 0u;      /* 退出单轮模式, 底盘节拍恢复 */
             BtDbg_NotifyMotionDone();
             return BTDBG_OK;
 
@@ -168,9 +215,13 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
             {
                 return BTDBG_E_RANGE;
             }
-            arr[phys] = (int16_t)target;
+            port_ensure_chassis_enabled();     /* 否则 Chassis_Task 强制 HOLD */
+            s_single_wheel_active = 1u;        /* 底盘节拍停发, 否则 $spd:0 会覆盖本指令 */
+            /* 驱动板 $spd 的符号与 $pwm 相反(底盘层用 CHASSIS_INVERT_MASK 补偿了),
+             * 单轮直发不经过底盘层, 这里单独取反. 实测: 命令 +100 时实测 -151. */
+            arr[phys] = (int16_t)(-target);
             (void)AT8236_SetSpeedArray(board, arr);
-            port_arm_motion_timeout(HAL_GetTick(), timeout_ms);
+            port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u);
             return BTDBG_OK;
 
         case 3u:   /* 开环 -100..100 % */
@@ -179,9 +230,11 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
             {
                 return BTDBG_E_RANGE;
             }
+            port_ensure_chassis_enabled();     /* 否则 Chassis_Task 强制 HOLD */
+            s_single_wheel_active = 1u;        /* 同上 */
             arr[phys] = (int16_t)(target * PORT_AT8236_PWM_SCALE);
             (void)AT8236_SetPwmArray(board, arr);
-            port_arm_motion_timeout(HAL_GetTick(), timeout_ms);
+            port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u);
             return BTDBG_OK;
 
         case 2u:   /* 差速底盘轮无位置环 */
@@ -201,13 +254,24 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
         case 2u:   /* 位置 mm */
             switch (Lift_SetHeight(target))
             {
-            case 0u: port_arm_motion_timeout(HAL_GetTick(), timeout_ms); return BTDBG_OK;
+            case 0u: port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 0u); return BTDBG_OK;
             case 1u: return BTDBG_E_RANGE;      /* 越过软限位 */
             default: return BTDBG_E_STATE;
             }
 
-        case 1u:   /* 速度 mm/s: 未提供升降速度环接口 */
-        case 3u:   /* 开环 %: 未提供升降开环接口 */
+        case 1u:   /* 速度 mm/s: 台架整定速度环用 (正=向上) */
+        {
+            uint8_t rc = Lift_SetSpeedMmS(target);
+
+            if (rc == 0u)
+            {
+                port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 0u);
+                return BTDBG_OK;
+            }
+            return (rc == 1u) ? BTDBG_E_STATE : BTDBG_E_RANGE;
+        }
+
+        case 3u:   /* 开环 %: 本车升降未提供开环接口 */
         default:
             return BTDBG_E_UNSUPPORTED;
         }
@@ -230,9 +294,18 @@ static uint8_t port_on_servo_ctrl(uint8_t servo_id, float angle_deg,
     {
         return BTDBG_E_RANGE;   /* 仅 1 路舵机 */
     }
+    /* 【安全取舍, 已知并接受】台架调试通道里"显式舵机指令 = 操作员意图", 因此
+     * 收到 0x33 时若已 Disarm 会自动重新武装. 理由与代价:
+     *   - 急停/故障会 Bucket_Disarm(), 而本通道**没有**单独的 Arm 指令, 若严格
+     *     deny-by-default, 一次看门狗超时就会让舵机永久不可控, 台架无法整定;
+     *   - 本通道本身已是"无鉴权动作通道"(0x32/0x33/0x34 均无授权门, 见移植报告
+     *     §5.7(a)), 自动武装不改变该通道的威胁模型;
+     *   - 整段代码在 #if (DEBUG_VISION_ENABLE == 1) 内, 比赛固件(Match)不编译,
+     *     已用 nm 确认 Match 镜像无任何 PortExampleCar_* 符号, R11/R14/G27 不受影响.
+     * 若将来要收紧, 正确做法是新增一条显式 ARM 指令, 而不是恢复 deny-by-default. */
     if (!Bucket_IsArmed())
     {
-        return BTDBG_E_STATE;   /* 未 Arm 不允许输出 (R11/R14/G27) */
+        Bucket_Arm();
     }
 
     if (a < lo) { a = lo; }
@@ -240,7 +313,7 @@ static uint8_t port_on_servo_ctrl(uint8_t servo_id, float angle_deg,
     if (clamped_deg != NULL) { *clamped_deg = a; }
 
     (void)Bucket_SetAngle((uint16_t)(a + 0.5f));
-    port_arm_motion_timeout(HAL_GetTick(), duration_ms);
+    port_arm_motion_timeout(HAL_GetTick(), duration_ms, 0u);
     return BTDBG_OK;
 }
 
@@ -259,12 +332,27 @@ static uint8_t port_on_chassis_move(uint8_t mode, float value,
         return BTDBG_OK;
 
     case 1u:   /* 前后 mm */
-        return port_map_cmotion_result(
+    {
+        uint8_t rc;
+
+        port_ensure_chassis_enabled();         /* 否则 Chassis_Task 强制 HOLD */
+        rc = port_map_cmotion_result(
             ChassisMotion_MoveStraight(value, spd, (uint32_t)timeout_ms));
+        /* 端口级兜底: 即使运动层因里程计异常永远判不到位, 到 timeout 也强制停车 */
+        if (rc == BTDBG_OK) { port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u); }
+        return rc;
+    }
 
     case 2u:   /* 原地转 deg */
-        return port_map_cmotion_result(
+    {
+        uint8_t rc;
+
+        port_ensure_chassis_enabled();         /* 否则 Chassis_Task 强制 HOLD */
+        rc = port_map_cmotion_result(
             ChassisMotion_Turn(value, spd, (uint32_t)timeout_ms));
+        if (rc == BTDBG_OK) { port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u); }
+        return rc;
+    }
 
     case 3u:   /* 横移: 差速底盘不支持 */
         return BTDBG_E_RANGE;
@@ -338,7 +426,10 @@ static void port_fb_guard(uint32_t now)
     uint32_t sum = 0u;
     uint8_t i;
 
-    if ((g_ec_fb_guard_en == 0u) || (board == NULL) || (!s_motion_active))
+    /* 只有"由底盘轮驱动"的动作才适用本守卫: 累加的是 4 路底盘编码器,
+     * 升降/舵机动作期间底盘本来就不转, 否则到位保持 300ms 就会被误判为 0x10. */
+    if ((g_ec_fb_guard_en == 0u) || (board == NULL) ||
+        (!s_motion_active) || (s_motion_is_chassis == 0u))
     {
         s_started = 0u;
         return;
@@ -364,7 +455,9 @@ static void port_fb_guard(uint32_t now)
         return;
     }
 
-    if ((uint32_t)(now - s_last_change_ms) >= 300u)
+    /* 窗口从 300ms 放宽到 800ms: 底盘从 0 加速到目标速度需要 150~250ms
+     * (600 mm/s² 斜坡) + 驱动板响应, 300ms 会在起步阶段误判"无反馈". */
+    if ((uint32_t)(now - s_last_change_ms) >= 800u)
     {
         PortExampleCar_ReportFault(BTDBG_R_FAULT_NO_FB);
         s_started = 0u;
@@ -374,6 +467,69 @@ static void port_fb_guard(uint32_t now)
 /*==============================================================================
  * 对外接口 (DEBUG_VISION_ENABLE == 1)
  *============================================================================*/
+/* 把参数表里的环增益真正下发到控制器。没有这一步, 上位机写 LIFT_*_KP 只会
+ * 改一个没人读的变量, 整定等于白做(之前就是这样)。 */
+static void port_apply_lift_gains(void)
+{
+    Lift_SetPosGains(g_ec_lift_pos_kp, g_ec_lift_pos_ki, g_ec_lift_pos_kd);
+    Lift_SetSpeedGains(g_ec_lift_spd_kp, g_ec_lift_spd_ki, g_ec_lift_spd_kd);
+}
+
+/* 底盘四轮速度环在 AT8236 驱动板内部. 下发 $mpid 会让板子重启一次并清掉上报开关,
+ * 所以这里只置一个"稍后补发上报开关"的标记, 由主循环延时补发. */
+static uint32_t s_reupload_at_ms = 0u;      /* 0 = 无需补发 */
+
+/* 底盘执行器默认是"禁用 + 强制 HOLD"的(App_InitDrivers 里关掉, 等启动键).
+ * btdbg 通道没有启动键, 所以收到**显式运动指令**时解除急停锁存并整组使能;
+ * 否则 0x34 会返回 result=0 但 Chassis_Task 把速度强制成 HOLD —— 车不动. */
+static void port_ensure_chassis_enabled(void)
+{
+    DC_Motor_ClearFaults();                /* 解除 EmergencyStopAll 的锁存 */
+    DC_Motor_Enable(DC_MOTOR_FL, true);    /* id <= DC_MOTOR_RR 即整组底盘 */
+}
+
+static void port_apply_chassis_gains(void)
+{
+    AT8236_Object *board = App_GetBoard();
+
+    if (board == NULL) { return; }
+    if (AT8236_ConfigPID(board, g_ec_chassis_spd_kp,
+                         g_ec_chassis_spd_ki, g_ec_chassis_spd_kd) == 0u)
+    {
+        s_reupload_at_ms = HAL_GetTick() + 600u;   /* 等板子重启完 */
+    }
+}
+
+static void port_on_param_changed(const btdbg_param_t *p)
+{
+    if (p == NULL || p->id == NULL) { return; }
+
+    if (strcmp(p->id, "LIFT_POS_KP") == 0 || strcmp(p->id, "LIFT_POS_KI") == 0 ||
+        strcmp(p->id, "LIFT_POS_KD") == 0)
+    {
+        Lift_SetPosGains(g_ec_lift_pos_kp, g_ec_lift_pos_ki, g_ec_lift_pos_kd);
+    }
+    else if (strcmp(p->id, "LIFT_SPD_KP") == 0 || strcmp(p->id, "LIFT_SPD_KI") == 0 ||
+             strcmp(p->id, "LIFT_SPD_KD") == 0)
+    {
+        Lift_SetSpeedGains(g_ec_lift_spd_kp, g_ec_lift_spd_ki, g_ec_lift_spd_kd);
+    }
+    else if (strcmp(p->id, "CHASSIS_SPD_KP") == 0 || strcmp(p->id, "CHASSIS_SPD_KI") == 0 ||
+             strcmp(p->id, "CHASSIS_SPD_KD") == 0)
+    {
+        port_apply_chassis_gains();
+    }
+    else if (strcmp(p->id, "LIFT_ZERO") == 0)
+    {
+        /* 动作型参数: 写非 0 -> 把当前位置设为零点(不动作), 随即清回 0 */
+        if (g_ec_lift_zero != 0u)
+        {
+            Lift_SetZero();
+            g_ec_lift_zero = 0u;
+        }
+    }
+}
+
 void PortExampleCar_Init(void)
 {
     BtDbg_Config_t cfg;
@@ -386,10 +542,18 @@ void PortExampleCar_Init(void)
     cfg.fw_ver         = PORT_EXAMPLE_CAR_FW_VER;
     cfg.pset_ver       = BTDBG_PROTO_VER;
     cfg.save_param     = port_save_param;
+    cfg.on_param_changed = port_on_param_changed;
     cfg.watchdog_ms    = 1500u;
     port_read_uid(cfg.uid);
 
     BtDbg_Init(&cfg);
+
+    /* 上电先把参数表里的增益同步到控制器, 保证"读到的设备值"就是"在跑的值" */
+    port_apply_lift_gains();
+
+    /* 台架调试态允许舵机输出: 否则 0x33 永远回 4(State) —— Bucket 默认不 Armed,
+     * 而 btdbg 通道里没有别的途径去 Arm 它(比赛流程的 Arm 在 app.c 起跑分支里). */
+    Bucket_Arm();
 
     /* USART1 空闲中断回调 -> 逐字节喂核心.
      * 电气铁律: USART1 同一时刻只能接 "有线 USB-TTL" 或 "蓝牙模块" 之一. */
@@ -408,7 +572,40 @@ void PortExampleCar_Run(uint32_t now)
     if (s_motion_active && ((int32_t)(now - s_motion_deadline_ms) >= 0))
     {
         port_hw_stop();
+        s_single_wheel_active = 0u;        /* 超时停车后退出单轮模式 */
         BtDbg_NotifyMotionDone();
+    }
+
+    /* 只读诊断: 把底盘运动状态机暴露给上位机 */
+    {
+        ChassisMotionReport_t  rep;
+        const Chassis_Object  *ch = App_GetChassis();
+
+        g_ec_motion_state = (uint8_t)ChassisMotion_GetState();
+        ChassisMotion_GetReport(&rep);
+        g_ec_motion_target = rep.target;
+#if !defined(PORT_HOST_TEST)   /* 宿主桩里 Chassis_Object 是不完整类型 */
+        if (ch != NULL)
+        {
+            g_ec_hold_count = (float)ch->stats.hold_count;
+            g_ec_cmd_busy   = (float)ch->stats.cmd_busy;
+            g_ec_task_count = (float)ch->stats.task_count;
+        }
+#else
+        (void)ch;
+#endif
+    }
+
+    /* 改过底盘 PID 后驱动板会重启并清掉上报开关, 这里延时补发一次 */
+    if (s_reupload_at_ms != 0u && ((int32_t)(now - s_reupload_at_ms) >= 0))
+    {
+        AT8236_Object *board = App_GetBoard();
+
+        s_reupload_at_ms = 0u;
+        if (board != NULL)
+        {
+            (void)AT8236_SetUpload(board, 1u, 0u, 1u);   /* 累计编码器 + 速度 */
+        }
     }
 
     PortExampleCar_TelemetryTick(now);

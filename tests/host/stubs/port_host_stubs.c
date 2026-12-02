@@ -28,6 +28,7 @@ int    g_stub_hold_calls = 0;
 int    g_stub_bucket_angle = -1;
 int    g_stub_bucket_armed = 1;      /* 测试默认已 Arm */
 float  g_stub_lift_target = -1.0f;
+float  g_stub_lift_speed  = -1.0f;
 
 /*==============================================================================
  * HAL / USART1 整帧异步入队
@@ -49,6 +50,7 @@ static struct AT8236_Object s_board;
 UART_PortObject uart1_port;
 
 struct AT8236_Object *App_GetBoard(void) { return &s_board; }
+const Chassis_Object *App_GetChassis(void) { return 0; }
 
 static float stub_max_abs(const int16_t *arr)
 {
@@ -74,6 +76,11 @@ uint8_t AT8236_SetPwmArray(struct AT8236_Object *dev, const int16_t *pwm)
     return 0u;
 }
 uint8_t AT8236_Stop(struct AT8236_Object *dev) { (void)dev; return 0u; }
+float   g_stub_chassis_kp = -1.0f;
+uint8_t AT8236_ConfigPID(struct AT8236_Object *dev, float kp, float ki, float kd)
+{ (void)dev; (void)ki; (void)kd; g_stub_chassis_kp = kp; return 0u; }
+uint8_t AT8236_SetUpload(struct AT8236_Object *dev, uint8_t a, uint8_t b, uint8_t c)
+{ (void)dev; (void)a; (void)b; (void)c; return 0u; }
 int32_t AT8236_GetEncoderTotal(const struct AT8236_Object *dev, uint8_t index)
 {
     (void)dev; (void)index;
@@ -97,10 +104,26 @@ uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t t)
     g_stub_turn_calls++;
     return 0u;
 }
+int  g_stub_motion_state = 0;
+int  ChassisMotion_GetState(void) { return g_stub_motion_state; }
+void ChassisMotion_GetReport(ChassisMotionReport_t *out)
+{ if (out != NULL) { out->target = 0.0f; out->achieved = 0.0f; } }
 void DC_Motor_EmergencyStopAll(void) { }
+int  g_stub_chassis_enable_calls = 0;
+void DC_Motor_ClearFaults(void) { }
+void DC_Motor_Enable(int id, bool enable) { (void)id; if (enable) { g_stub_chassis_enable_calls++; } }
 void Lift_Stop(void) { }
 uint8_t Lift_SetHeight(float mm) { g_stub_lift_target = mm; return 0u; }
-void Bucket_Disarm(void) { }
+uint8_t Lift_SetSpeedMmS(float mm_s) { g_stub_lift_speed = mm_s; return 0u; }
+int     g_stub_lift_zero_calls = 0;
+void    Lift_SetZero(void) { g_stub_lift_zero_calls++; }
+float  g_stub_lift_pos_kp = -1.0f, g_stub_lift_spd_kp = -1.0f;
+void Lift_SetPosGains(float kp, float ki, float kd)
+{ (void)ki; (void)kd; g_stub_lift_pos_kp = kp; }
+void Lift_SetSpeedGains(float kp, float ki, float kd)
+{ (void)ki; (void)kd; g_stub_lift_spd_kp = kp; }
+void Bucket_Arm(void) { g_stub_bucket_armed = 1; }
+void Bucket_Disarm(void) { g_stub_bucket_armed = 0; }
 bool Bucket_IsArmed(void) { return g_stub_bucket_armed != 0; }
 uint8_t Bucket_SetAngle(uint16_t deg) { g_stub_bucket_angle = (int)deg; return 0u; }
 

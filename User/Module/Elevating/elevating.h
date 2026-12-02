@@ -53,6 +53,8 @@ typedef enum
   ELEVATING_STATE_MOVING  = 1, /* 正在执行 MoveTo/MoveRelative */
   ELEVATING_STATE_ARRIVED = 2, /* 已到达目标(误差在到位阈值内) */
   ELEVATING_STATE_ERROR   = 3, /* 超时/越过软限位/电机故障, 已停车 */
+  ELEVATING_STATE_VELOCITY= 4, /* 速度模式: 按给定线速度持续运行, 直到 Stop/新指令
+                                * (台架整定速度环用; 不参与位置环、不做软限位判定) */
 } Elevating_State_e;
 
 typedef struct Elevating_Object Elevating_Object;
@@ -84,6 +86,18 @@ uint8_t  Elevating_Init(Elevating_Object *lift);
 void     Elevating_Task(Elevating_Object *lift);
 uint8_t  Elevating_MoveTo(Elevating_Object *lift, float target_mm);
 uint8_t  Elevating_MoveRelative(Elevating_Object *lift, float delta_mm);
+uint8_t  Elevating_SetSpeedMmS(Elevating_Object *lift, float mm_s);
+
+/**
+  * @brief  在线改位置环增益(供上位机整定), 同时清积分项
+  * @note   增益为负按 0 处理; 未初始化时忽略
+  */
+void     Elevating_SetPosGains(Elevating_Object *lift, float kp, float ki, float kd);
+
+/**
+  * @brief  在线改速度环增益(设备层 EncoderMotor 的 PID), 同时清积分项
+  */
+void     Elevating_SetSpeedGains(Elevating_Object *lift, float kp, float ki, float kd);
 void     Elevating_Stop(Elevating_Object *lift);
 void     Elevating_SetZero(Elevating_Object *lift);
 

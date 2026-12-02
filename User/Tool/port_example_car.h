@@ -31,6 +31,13 @@ void PortExampleCar_NotifyMotionDone(void);
 /** 故障上报入口 (FAULT 0x10/0x11/0x12). */
 void PortExampleCar_ReportFault(uint8_t reason);
 
+/** 最近一次 0x32 的目标电机/模式/目标值 (0x11 波形通道跟随它).
+ *  id 返回 0xFF 表示还没收到过 0x32. 任一指针可传 NULL. */
+void PortExampleCar_GetLastMotorCmd(uint8_t *id, uint8_t *mode, float *target);
+
+/** 0x32 单轮测试进行中? 为真时底盘节拍必须停发, 否则会把单轮指令覆盖成 0. */
+bool PortExampleCar_SingleWheelActive(void);
+
 #ifdef __cplusplus
 }
 #endif

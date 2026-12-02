@@ -29,11 +29,16 @@
 /* 平台"向上"对应的电机转向(+1.0f = 电机正转(正占空比)时上升;
  *                        -1.0f = 电机正转时下降)。
  * 装反只改这一行, 不要去动 PID 符号或编码器取反! */
-#define ELEVATING_UP_SIGN              (+1.0f)
+/* 【2026-12-02 实机确认】命令正值时平台实际下降 -> 取反。
+ * 注意: 本行同时作用于位置换算与速度指令, 两个负号相乘, 环路增益符号不变,
+ *       不会破坏速度环稳定性。 */
+#define ELEVATING_UP_SIGN              (-1.0f)
 
 /* 编码器 A/B 相接线对调: 0 = 正常, 1 = 取反
- * (仅在"电机正转时编码器计数变小"时置 1) */
-#define ELEVATING_ENC_INVERT           0U
+ * (仅在"电机正转时编码器计数变小"时置 1)
+ * 【2026-12-02 台架实测】命令 +5 mm/s 时编码器计数在**减小**(实测 -8.6 mm/s,
+ * 速度环正反馈飞车), 即"正占空比 -> 负计数", 故置 1 取反. */
+#define ELEVATING_ENC_INVERT           1U
 
 /* H 桥 IN1/IN2 或电机两根线对调: 0 = 正常, 1 = 对调
  * (仅在"正占空比时电机实际反转"时置 1; 与 ENC_INVERT 配合保证
@@ -43,13 +48,16 @@
 /* ---- 机械参数 ------------------------------------------------------------ */
 
 /* 丝杆导程: 电机输出轴(减速箱输出)转一圈, 平台移动的距离(mm)。
- * 常见 T8 丝杆: 2mm(自锁好/速度慢) 或 8mm(速度快); 按实际丝杆改! */
-#define ELEVATING_SCREW_LEAD_MM        (2.0f)
+ * 【本车实测】10mm/圈; 必须与 app_config.h 的 LIFT_SCREW_LEAD_MM 一致,
+ * 位置反馈(position_mm)就是靠这一行把编码器计数换算成毫米的。
+ * 换丝杆只改这一行和下面的行程, 不要动 PID 符号。 */
+#define ELEVATING_SCREW_LEAD_MM        (10.0f)
 
 /* 行程软限位(mm): 以 SetZero 的位置为 0, 向上为正。
+ * 【本车实测】丝杆有效行程 0~253mm; 必须与 app_config.h 的 LIFT_TRAVEL_MAX_MM 一致。
  * 目标超出该范围直接拒绝, 运动中被越过则报错停车。 */
 #define ELEVATING_MIN_MM               (0.0f)
-#define ELEVATING_MAX_MM               (200.0f)
+#define ELEVATING_MAX_MM               (253.0f)
 #define ELEVATING_LIMIT_MARGIN_MM      (0.5f)   /* 越界判定的容差 */
 
 /* ---- 电机 / 编码器硬件(与 encoder_motor_debug 保持一致) ------------------ */
@@ -320,6 +328,71 @@ uint8_t Elevating_MoveRelative(Elevating_Object *lift, float delta_mm)
   }
 
   return Elevating_MoveTo(lift, lift->position_mm + delta_mm);
+}
+
+/**
+  * @brief  速度模式: 按给定线速度持续运行(正 = 向上)
+  * @param  lift  升降平台对象
+  * @param  mm_s  目标线速度(mm/s), 正数向上; 0 = 停
+  * @retval 0 已接受; 1 未初始化/参数错误; 2 超出速度上限(不会动作)
+  * @note   非阻塞, 不参与位置环与软限位判定, 由 Elevating_Stop/MoveTo 退出。
+  *         台架整定速度环用(电机脱离丝杆时也能用, 位置反馈仍来自电机编码器)。
+  */
+uint8_t Elevating_SetSpeedMmS(Elevating_Object *lift, float mm_s)
+{
+  float rps;
+  float limit_mm_s;
+
+  if (lift == NULL || lift->initialized == 0U)
+  {
+    return 1;
+  }
+
+  /* 上限由电机转速上限折算, 写成 !(>= && <=) 可同时挡住 NaN */
+  limit_mm_s = ELEVATING_MOTOR_RPS_LIMIT * ELEVATING_SCREW_LEAD_MM;
+  if (!(mm_s >= -limit_mm_s && mm_s <= limit_mm_s))
+  {
+    return 2;
+  }
+
+  PID_Clear(&lift->pos_pid);
+  lift->target_mm = lift->position_mm;   /* 位置环目标跟随, 退出速度模式时无跳变 */
+  lift->state     = ELEVATING_STATE_VELOCITY;
+
+  rps = (mm_s / ELEVATING_SCREW_LEAD_MM) * ELEVATING_UP_SIGN;
+  EncoderMotor_SetSpeedRps(&lift->motor, rps);
+  return 0;
+}
+
+/**
+  * @brief  在线改位置环增益(上位机整定用), 修改后清积分项
+  */
+void Elevating_SetPosGains(Elevating_Object *lift, float kp, float ki, float kd)
+{
+  if (lift == NULL || lift->initialized == 0U)
+  {
+    return;
+  }
+  /* 负数按 0 处理; NaN 由 !(x >= 0) 一并挡掉 */
+  lift->pos_pid.Kp = (kp >= 0.0f) ? kp : 0.0f;
+  lift->pos_pid.Ki = (ki >= 0.0f) ? ki : 0.0f;
+  lift->pos_pid.Kd = (kd >= 0.0f) ? kd : 0.0f;
+  PID_Clear(&lift->pos_pid);          /* 协议: 写入时自动清积分项 */
+}
+
+/**
+  * @brief  在线改速度环增益(设备层 EncoderMotor 的 PID), 修改后清积分项
+  */
+void Elevating_SetSpeedGains(Elevating_Object *lift, float kp, float ki, float kd)
+{
+  if (lift == NULL || lift->initialized == 0U)
+  {
+    return;
+  }
+  lift->motor.pid.Kp = (kp >= 0.0f) ? kp : 0.0f;
+  lift->motor.pid.Ki = (ki >= 0.0f) ? ki : 0.0f;
+  lift->motor.pid.Kd = (kd >= 0.0f) ? kd : 0.0f;
+  PID_Clear(&lift->motor.pid);
 }
 
 /**

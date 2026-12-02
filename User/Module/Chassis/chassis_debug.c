@@ -34,8 +34,8 @@
 /* ---- 硬件/机械参数(装车实测后修改) ------------------------------------- */
 #define CD_UART           (&huart2)
 #define CD_NAME           "AT8236"
-#define CD_TRACK_MM       150.0f   /* 左右轮中心距 */
-#define CD_WHEEL_MM       67.0f    /* 轮径 */
+#define CD_TRACK_MM       234.0f   /* 左右轮中心距 */
+#define CD_WHEEL_MM       60.0f    /* 轮径 */
 #define CD_COUNTS_REV     4532U    /* 11 线 × 4 倍频 × 103 减速比 */
 #define CD_INVERT_MASK    0x00U    /* 逐轮换向, bit0=左前 ... bit3=右后 */
 

@@ -633,6 +633,12 @@ void App_InitDrivers(void)
 
     if (AT8236_Init(&s_board, &board_cfg) == 0U)
     {
+#if defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET == 1)
+        /* 【临时诊断】把驱动板恢复出厂设置($flash_reset#). 用于清除此前误下发的
+         * $wdiameter/$mline 等被板子持久化的配置. 烧一次即可, 之后烧回正常固件. */
+        (void)AT8236_ResetFactory(&s_board);
+        HAL_Delay(200U);
+#endif
         Chassis_DefaultConfig(&ch_cfg);
         ch_cfg.track_width_mm     = TRACK_WIDTH_MM;
         ch_cfg.wheel_diameter_mm  = WHEEL_DIAMETER_MM;
@@ -645,6 +651,7 @@ void App_InitDrivers(void)
         /* 实车电机方向与底盘约定相反(正指令=后退), 四轮指令/反馈一起取反,
            见 app_config.h 的 CHASSIS_INVERT_MASK。 */
         ch_cfg.invert_mask        = CHASSIS_INVERT_MASK;
+        ch_cfg.feedback_invert_mask = CHASSIS_FEEDBACK_INVERT_MASK;
 
         if (Chassis_Init(&s_chassis, &ch_cfg, Chassis_GetAT8236Ops(), &s_board) == 0U)
         {
@@ -669,6 +676,15 @@ void App_InitDrivers(void)
                 uint32_t f0;
                 uint32_t t0;
                 uint8_t  up_ok = 0U;
+
+                /* 【2026-12-02 回退】曾在此下发 $wdiameter / $mline 以修正速度换算,
+                 * 但实机表现为"车完全不动 + 300ms 后 FB_GUARD 判 0x10":
+                 * $MAll 帧仍在到达(total_frames 增长)但计数不变 -> 轮子没转,
+                 * 说明这两个配置指令把驱动板置成了不执行 $spd 的状态(或需重启才生效).
+                 * 先回退, 待用驱动板手册确认 $mline 的量纲后再启用.
+                 *   (void)AT8236_ConfigWheelDiameter(&s_board, WHEEL_DIAMETER_MM);
+                 *   (void)AT8236_ConfigEncoderLines(&s_board, AT8236_ENCODER_LINES);
+                 */
 
                 if (AT8236_SetUpload(&s_board, 1U, 0U, 1U) != 0U)
                 {

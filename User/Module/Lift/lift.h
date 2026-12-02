@@ -70,10 +70,30 @@ LiftHomingState_e Lift_GetHomingState(void);
 uint8_t Lift_SetHeight(float mm);
 
 /**
+  * @brief  速度模式: 按给定线速度持续运行(正 = 向上), 台架整定速度环用
+  * @retval 0 已接受; 1 未初始化; 2 超出速度上限
+  * @note   进入后需 Lift_Stop() 或位置指令退出
+  */
+uint8_t Lift_SetSpeedMmS(float mm_s);
+
+/* 在线改环增益(上位机整定): 负数按 0, 修改后清对应积分项 */
+void    Lift_SetPosGains(float kp, float ki, float kd);
+void    Lift_SetSpeedGains(float kp, float ki, float kd);
+
+/**
  * @brief  当前高度/目标高度
  */
+/**
+  * @brief  把**当前位置**设为软件零点(不动作), 用于"手动把平台放到底后再对零"
+  * @note   与回零(Lift_StartHoming, 堵转找下限)不同, 本函数只改坐标原点
+  */
+void    Lift_SetZero(void);
+
 float Lift_GetHeight(void);
 float Lift_GetTarget(void);
+float Lift_GetSpeedMmS(void);   /* 实测线速度 mm/s (速度环波形用) */
+int32_t Lift_GetCount(void);    /* 编码器累计计数 (0x11 第 5 个字段) */
+int16_t Lift_GetDuty(void);     /* 当前输出占空比 ‰ (-1000..1000) */
 
 /**
  * @brief  是否已到指定高度(容差默认 LIFT_ARRIVE_TOL_MM)

@@ -29,23 +29,48 @@ extern UART_PortObject uart1_port;
 
 /* ---- 业务层 ---- */
 struct AT8236_Object;
+typedef struct AT8236_Object AT8236_Object;
+struct Chassis_Object;
+typedef struct Chassis_Object Chassis_Object;
+const Chassis_Object *App_GetChassis(void);
 
 struct AT8236_Object *App_GetBoard(void);
 uint8_t AT8236_SetSpeedArray(struct AT8236_Object *dev, const int16_t *speed);
 uint8_t AT8236_SetPwmArray(struct AT8236_Object *dev, const int16_t *pwm);
 uint8_t AT8236_Stop(struct AT8236_Object *dev);
 int32_t AT8236_GetEncoderTotal(const struct AT8236_Object *dev, uint8_t index);
+uint8_t AT8236_ConfigPID(struct AT8236_Object *dev, float kp, float ki, float kd);
+uint8_t AT8236_SetUpload(struct AT8236_Object *dev, uint8_t enc_total,
+                         uint8_t enc_delta, uint8_t speed);
 
 void    ChassisMotion_Hold(void);
 void    ChassisMotion_Stop(void);
+int     ChassisMotion_GetState(void);   /* ChassisMotionState_e */
+
+typedef struct { float target; float achieved; } ChassisMotionReport_t;
+void    ChassisMotion_GetReport(ChassisMotionReport_t *out);
 uint8_t ChassisMotion_MoveStraight(float dist_mm, float v_mms, uint32_t timeout_ms);
 uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t timeout_ms);
 
+/* DC_MotorId_e 的最小替身: id <= DC_MOTOR_RR 表示整组底盘 */
+#define DC_MOTOR_FL   0
+#define DC_MOTOR_RL   1
+#define DC_MOTOR_FR   2
+#define DC_MOTOR_RR   3
+#define DC_MOTOR_LIFT 4
+
 void    DC_Motor_EmergencyStopAll(void);
+void    DC_Motor_ClearFaults(void);
+void    DC_Motor_Enable(int id, bool enable);
 
 void    Lift_Stop(void);
 uint8_t Lift_SetHeight(float mm);
+uint8_t Lift_SetSpeedMmS(float mm_s);
+void    Lift_SetZero(void);
+void    Lift_SetPosGains(float kp, float ki, float kd);
+void    Lift_SetSpeedGains(float kp, float ki, float kd);
 
+void    Bucket_Arm(void);
 void    Bucket_Disarm(void);
 bool    Bucket_IsArmed(void);
 uint8_t Bucket_SetAngle(uint16_t deg);

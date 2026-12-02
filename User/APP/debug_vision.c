@@ -33,6 +33,9 @@
 #include "bucket.h"
 #include "at8236.h"
 #include "main.h"
+#if defined(BTDBG_BOOT_BEACON) && (BTDBG_BOOT_BEACON == 1)
+#include "drv_uart.h"
+#endif
 
 #include <string.h>
 
@@ -52,6 +55,9 @@ typedef struct
     volatile float    motor_target;
     volatile float    lift_pos_mm;
     volatile float    lift_tgt_mm;
+    volatile float    lift_speed_mms;   /* 升降实测线速度 (0x11 波形) */
+    volatile int32_t  lift_count;       /* 升降编码器计数 */
+    volatile int32_t  lift_duty;        /* 升降输出占空比 ‰ */
     volatile float    servo_deg;
     volatile uint32_t enc_count0;
     volatile uint32_t at8236_total_frames;
@@ -77,6 +83,45 @@ void DebugVision_Init(void)
 
 void DebugVision_Loop(void)
 {
+#if defined(BTDBG_BOOT_BEACON) && (BTDBG_BOOT_BEACON == 1)
+    /* 【临时诊断】上电后每 1 s 往 USART1 发一串 ASCII 信标。
+     * 用途: 只判断 "MCU -> 模块" 方向通不通, 与 btdbg 帧无关.
+     *   蓝牙/USB-TTL 侧能看到 "BTDBG-BEACON n" 递增 -> MCU 发送方向正常,
+     *   问题在 MCU 收方向(模块没转发 / 接线 / 波特率);
+     *   完全看不到 -> MCU 发送方向就不通(接线 / 模块在 AT 模式 / 烧错镜像).
+     * 正常固件不定义该宏, 本段不参与编译. */
+    {
+        static uint32_t s_next_ms = 0u;
+        static uint32_t s_seq     = 0u;
+        uint32_t now = HAL_GetTick();
+
+        if ((int32_t)(now - s_next_ms) >= 0)
+        {
+            char msg[40];
+            int  n = 0;
+            const char *p = "BTDBG-BEACON ";
+
+            s_next_ms = now + 1000u;
+            while (*p != '\0') { msg[n++] = *p++; }
+            /* 无 itoa: 手写十进制 */
+            {
+                char d[10];
+                int  k = 0;
+                uint32_t v = s_seq++;
+                if (v == 0u) { d[k++] = '0'; }
+                while (v > 0u) { d[k++] = (char)('0' + (v % 10u)); v /= 10u; }
+                while (k > 0) { msg[n++] = d[--k]; }
+            }
+            msg[n++] = '\r';
+            msg[n++] = '\n';
+            /* 末尾补一个 0x00: 上位机按 COBS(以 0x00 结束) 解帧, 于是每秒
+             * 会产生一段非法帧并稳定打印 BadCobs 告警 —— 用于在不改主机、
+             * 不换线的前提下确认 "MCU -> 模块 -> 主机" 方向通不通. */
+            msg[n++] = '\0';
+            (void)DrvUart1_WriteTextAsync((const uint8_t *)msg, (uint16_t)n);
+        }
+    }
+#endif
     PortExampleCar_Run(HAL_GetTick());
 }
 
@@ -100,8 +145,11 @@ void DebugVision_Snapshot(void)
         s_snap.motor_target = Chassis_GetTargetLinearMmps(ch);
     }
 
-    s_snap.lift_pos_mm = Lift_GetHeight();
-    s_snap.lift_tgt_mm = Lift_GetTarget();
+    s_snap.lift_pos_mm   = Lift_GetHeight();
+    s_snap.lift_tgt_mm   = Lift_GetTarget();
+    s_snap.lift_speed_mms= Lift_GetSpeedMmS();
+    s_snap.lift_count    = Lift_GetCount();
+    s_snap.lift_duty     = (int32_t)Lift_GetDuty();
     s_snap.servo_deg   = (float)Bucket_GetAngle();
 
     if (board != NULL)
@@ -138,15 +186,43 @@ void PortExampleCar_TelemetryTick(uint32_t now)
         BtDbg_SendTelemetry(BTDBG_CH_DIAG, v, 7u);
     }
 
-    /* 0x11 单电机: [motor_id, target, measured, output_pct, enc_cnt] */
+    /* 0x11 单电机波形: [motor_id, target, measured, output_pct, enc_cnt]
+     * 跟随"最近一次 0x32 控制的电机"(协议 §4: 0x11 在激活 0x32 时上报),
+     * 这样整定升降时能拿到 motor 4 的实测速度, 而不是固定报 0 号轮. */
     if (BtDbg_TelemetryDue(BTDBG_CH_MOTOR1))
     {
-        float v[5];
-        v[0] = 0.0f;                                 /* motor_id = 左前 */
-        v[1] = s_snap.motor_target;
-        v[2] = s_snap.v_mmps;
-        v[3] = 0.0f;                                 /* output_pct (无直读接口) */
-        v[4] = (float)(s_snap.enc_count0 & 0x00FFFFFFu);
+        float   v[5];
+        uint8_t mid = 0u, mmode = 0u;
+        float   mtgt = 0.0f;
+
+        PortExampleCar_GetLastMotorCmd(&mid, &mmode, &mtgt);
+        if (mid == 0xFFu) { mid = 0u; }      /* 还没收到过 0x32: 报 0 号 */
+
+        v[0] = (float)mid;
+
+        if (mid == 4u)                        /* 升降 */
+        {
+            if (mmode == 1u)                  /* 速度模式: 目标/实测都是 mm/s */
+            {
+                v[1] = mtgt;
+                v[2] = s_snap.lift_speed_mms;
+            }
+            else                              /* 位置模式: 目标/实测都是 mm */
+            {
+                v[1] = s_snap.lift_tgt_mm;
+                v[2] = s_snap.lift_pos_mm;
+            }
+            v[3] = (float)s_snap.lift_duty / 10.0f;                   /* ‰ -> % */
+            v[4] = (float)((uint32_t)s_snap.lift_count & 0x00FFFFFFu);
+        }
+        else                                  /* 底盘轮: 目标/实测都是 mm/s */
+        {
+            v[1] = s_snap.motor_target;
+            v[2] = s_snap.v_mmps;
+            v[3] = 0.0f;                      /* 底盘无占空比直读接口 */
+            v[4] = (float)(s_snap.enc_count0 & 0x00FFFFFFu);
+        }
+
         BtDbg_SendTelemetry(BTDBG_CH_MOTOR1, v, 5u);
     }
 

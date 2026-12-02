@@ -26,18 +26,31 @@ extern "C" {
  * 参数变量 (控制层读写这些变量; 上位机 SET 后立即生效)
  *------------------------------------------------------------------------------*/
 /* 升降位置环 */
-extern float   g_ec_lift_kp;          /* 位置环 Kp */
-extern float   g_ec_lift_ki;          /* 位置环 Ki */
-extern float   g_ec_lift_kd;          /* 位置环 Kd */
+extern float   g_ec_lift_pos_kp;      /* 位置环 Kp */
+extern float   g_ec_lift_pos_ki;      /* 位置环 Ki */
+extern float   g_ec_lift_pos_kd;      /* 位置环 Kd */
+extern float   g_ec_lift_spd_kp;      /* 速度环 Kp */
+extern float   g_ec_lift_spd_ki;      /* 速度环 Ki */
+extern float   g_ec_lift_spd_kd;      /* 速度环 Kd */
 extern float   g_ec_lift_tol_mm;      /* 到位容差 mm */
 extern float   g_ec_lift_homing_duty; /* 回零低速占空比 (0..100 %) */
 extern float   g_ec_lift_max_mm;      /* 行程上限 mm (只读镜像) */
+extern uint8_t g_ec_lift_zero;        /* 写 1 = 把当前位置设为零点(执行后自动回 0) */
+extern uint8_t g_ec_motion_state;     /* 底盘运动状态机(只读诊断): 0 IDLE/1 RUN/2 DONE/3 TIMEOUT/4 FAULT */
+extern float   g_ec_motion_target;    /* 运动状态机最近一次的目标距离/角度(只读诊断) */
+extern float   g_ec_hold_count;       /* 底盘进入 HOLD 的次数(只读诊断) */
+extern float   g_ec_cmd_busy;         /* 底盘下发失败/忙的次数(只读诊断) */
+extern float   g_ec_task_count;       /* Chassis_Task 调用次数(只读诊断) */
 
 /* 无陀螺仪航向保持 (编码器里程计推算) */
 extern float   g_ec_heading_kp;       /* 航向环 Kp */
 extern float   g_ec_heading_kd;       /* 航向环 Kd */
 
 /* 底盘速度/加速度限制 */
+extern float   g_ec_chassis_spd_kp;   /* 底盘驱动板速度环 Kp (板内量纲) */
+extern float   g_ec_chassis_spd_ki;   /* 底盘驱动板速度环 Ki */
+extern float   g_ec_chassis_spd_kd;   /* 底盘驱动板速度环 Kd */
+
 extern float   g_ec_chassis_v_max;    /* 线速度上限 mm/s */
 extern float   g_ec_chassis_w_max;    /* 角速度上限 deg/s */
 extern float   g_ec_chassis_acc;      /* 加速度限制 mm/s2 */

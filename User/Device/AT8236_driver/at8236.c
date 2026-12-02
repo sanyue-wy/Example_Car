@@ -452,7 +452,7 @@ void AT8236_DefaultConfig(AT8236_Config_t *cfg, UART_HandleTypeDef *huart, const
   cfg->motor_type        = AT8236_MOTOR_310;
   cfg->encoder_lines     = 11U;
   cfg->gear_ratio        = 103U;
-  cfg->wheel_diameter_mm = 67.0f;
+  cfg->wheel_diameter_mm = 60.0f;
   cfg->deadzone          = 1600U;
   cfg->pid_kp            = 0.8f;   /* 驱动板出厂默认, 仅 ConfigPID 时下发 */
   cfg->pid_ki            = 0.06f;

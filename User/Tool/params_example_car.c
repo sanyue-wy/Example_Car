@@ -13,24 +13,42 @@
 /*------------------------------------------------------------------------------
  * 初始值 (对齐 app_config.h; 仅注释标注来源, 不 include 以避免宿主依赖)
  *------------------------------------------------------------------------------*/
-float   g_ec_lift_kp          = 2.4f;    /* 位置环 Kp */
-float   g_ec_lift_ki          = 0.0f;    /* 位置环 Ki */
-float   g_ec_lift_kd          = 0.1f;    /* 位置环 Kd */
+/* 增益默认值必须与 elevating.c 的编译期常量一致, 否则上位机读到的"设备值"
+ * 和实际在跑的控制器对不上。位置环 = ELEVATING_POS_K*, 速度环 = ELEVATING_SPEED_K*. */
+float   g_ec_lift_pos_kp      = 1.2f;    /* 位置环 Kp = ELEVATING_POS_KP */
+float   g_ec_lift_pos_ki      = 0.3f;    /* 位置环 Ki = ELEVATING_POS_KI */
+float   g_ec_lift_pos_kd      = 0.0f;    /* 位置环 Kd = ELEVATING_POS_KD */
+float   g_ec_lift_spd_kp      = 600.0f;  /* 速度环 Kp = ELEVATING_SPEED_KP */
+float   g_ec_lift_spd_ki      = 800.0f;  /* 速度环 Ki = ELEVATING_SPEED_KI */
+float   g_ec_lift_spd_kd      = 0.0f;    /* 速度环 Kd = ELEVATING_SPEED_KD */
 float   g_ec_lift_tol_mm      = 5.0f;    /* LIFT_ARRIVE_TOL_MM */
 float   g_ec_lift_homing_duty = 25.0f;   /* 回零低速占空比 % */
-float   g_ec_lift_max_mm      = 200.0f;  /* LIFT_TRAVEL_MAX_MM (只读镜像) */
+float   g_ec_lift_max_mm      = 253.0f;  /* LIFT_TRAVEL_MAX_MM (只读镜像) */
+uint8_t g_ec_lift_zero        = 0u;      /* 写 1 = 置零点动作(执行后自动清零) */
+uint8_t g_ec_motion_state     = 0u;      /* 底盘运动状态机(只读镜像) */
+float   g_ec_motion_target    = 0.0f;    /* 运动状态机目标(只读镜像) */
+float   g_ec_hold_count       = 0.0f;    /* 底盘 HOLD 次数(只读镜像) */
+float   g_ec_cmd_busy         = 0.0f;    /* 底盘下发忙次数(只读镜像) */
+float   g_ec_task_count       = 0.0f;    /* 底盘 Task 次数(只读镜像) */
 
 float   g_ec_heading_kp       = 1.0f;    /* 航向环 Kp (里程计推算) */
 float   g_ec_heading_kd       = 0.05f;   /* 航向环 Kd */
+
+/* 底盘四轮速度环跑在 AT8236 驱动板内部(主控只发 $spd 目标速度), 所以这三个值
+ * 是**板内量纲**, 出厂 P0.8/I0.06/D0.5, 范围 0..1000 —— 与升降速度环的
+ * 「‰占空比/rps」(Kp≈600) 完全不是一个标度, 不能照抄. */
+float   g_ec_chassis_spd_kp   = 0.8f;    /* AT8236 出厂默认 */
+float   g_ec_chassis_spd_ki   = 0.06f;
+float   g_ec_chassis_spd_kd   = 0.5f;
 
 float   g_ec_chassis_v_max    = 300.0f;  /* 12V 空载 ~0.30 m/s */
 float   g_ec_chassis_w_max    = 120.0f;  /* 原地转上限 deg/s */
 float   g_ec_chassis_acc      = 600.0f;  /* 加速度限制 mm/s2 */
 
-float   g_ec_servo_min_deg    = 0.0f;    /* 铲斗安全下限 */
-float   g_ec_servo_max_deg    = 270.0f;  /* 铲斗安全上限 */
+float   g_ec_servo_min_deg    = 90.0f;   /* 铲斗安全下限: 向下 45° 极限 */
+float   g_ec_servo_max_deg    = 180.0f;  /* 铲斗安全上限: 向上 45° 极限 */
 
-float   g_ec_wheel_dia_mm     = 67.0f;   /* WHEEL_DIAMETER_MM */
+float   g_ec_wheel_dia_mm     = 60.0f;   /* WHEEL_DIAMETER_MM */
 float   g_ec_gear_ratio       = 103.0f;  /* 减速比 */
 
 uint8_t g_ec_fb_guard_en      = 1u;       /* 无编码器反馈 300ms 保护: 默认开 */
@@ -43,13 +61,32 @@ uint8_t g_ec_wheel_map_id     = 1u;       /* {3,2,0,1} 版映射 (只读诊断) 
  * wmask: 允许写入的设备状态掩码 (BTDBG_W_ANY / BTDBG_W_IDLE_RUN / BTDBG_W_IDLE ...).
  *------------------------------------------------------------------------------*/
 const btdbg_param_t g_example_car_params[] = {
-    /* --- 升降位置环 --- */
-    BTDBG_PARAM("LIFT_KP",         g_ec_lift_kp,          BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   50.0f),
-    BTDBG_PARAM("LIFT_KI",         g_ec_lift_ki,          BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   20.0f),
-    BTDBG_PARAM("LIFT_KD",         g_ec_lift_kd,          BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   20.0f),
+    /* --- 升降位置环 (协议 §5: LIFT_POS_*) --- */
+    BTDBG_PARAM("LIFT_POS_KP",     g_ec_lift_pos_kp,      BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   50.0f),
+    BTDBG_PARAM("LIFT_POS_KI",     g_ec_lift_pos_ki,      BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   10.0f),
+    BTDBG_PARAM("LIFT_POS_KD",     g_ec_lift_pos_kd,      BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   10.0f),
+
+    /* --- 升降速度环 (协议 §5: LIFT_SPD_*)
+     * 注意: 本车速度环用的是"‰占空比 / rps"的原始量纲(Kp≈600), 不是归一化增益,
+     * 所以范围放宽到 0..5000, 与协议 §5 写的 0..50 不一致 —— 见移植报告偏差表. */
+    BTDBG_PARAM("LIFT_SPD_KP",     g_ec_lift_spd_kp,      BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f, 5000.0f),
+    BTDBG_PARAM("LIFT_SPD_KI",     g_ec_lift_spd_ki,      BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f, 5000.0f),
+    BTDBG_PARAM("LIFT_SPD_KD",     g_ec_lift_spd_kd,      BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,  100.0f),
     BTDBG_PARAM("LIFT_TOL_MM",     g_ec_lift_tol_mm,      BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.5f,   30.0f),
     BTDBG_PARAM("LIFT_HOMING_DUTY", g_ec_lift_homing_duty, BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,   0.0f,   100.0f),
     BTDBG_PARAM("LIFT_MAX_MM",     g_ec_lift_max_mm,      BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,      0.0f,   500.0f),
+
+    /* 动作型参数: 写 1 -> 把当前位置设为零点(不动作), 执行后固件自动清回 0.
+     * 用于"手动把平台放到机械最低后重新对零"(上电零点只会取一次). */
+    BTDBG_PARAM("LIFT_ZERO",       g_ec_lift_zero,        BTDBG_U8,  BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1.0f),
+
+    /* 只读诊断: 底盘运动状态机 (0 IDLE / 1 RUN / 2 DONE / 3 TIMEOUT / 4 FAULT).
+     * 用于排查"指令被接受但不动/不停"时状态机到底在哪一步. */
+    BTDBG_PARAM("MOTION_STATE",    g_ec_motion_state,     BTDBG_U8,  BTDBG_RO,  BTDBG_W_ANY,      0.0f,   5.0f),
+    BTDBG_PARAM("MOTION_TARGET",   g_ec_motion_target,    BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,  -10000.0f, 10000.0f),
+    BTDBG_PARAM("HOLD_COUNT",      g_ec_hold_count,       BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1e9f),
+    BTDBG_PARAM("CMD_BUSY",        g_ec_cmd_busy,         BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1e9f),
+    BTDBG_PARAM("TASK_COUNT",      g_ec_task_count,       BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1e9f),
 
     /* --- 无陀螺仪航向保持 --- */
     BTDBG_PARAM("HEADING_KP",      g_ec_heading_kp,       BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   10.0f),
@@ -59,6 +96,12 @@ const btdbg_param_t g_example_car_params[] = {
     BTDBG_PARAM("CHASSIS_V_MAX",   g_ec_chassis_v_max,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
     BTDBG_PARAM("CHASSIS_W_MAX",   g_ec_chassis_w_max,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   360.0f),
     BTDBG_PARAM("CHASSIS_ACC",     g_ec_chassis_acc,      BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   5000.0f),
+
+    /* 底盘四轮速度环(AT8236 板内 PID). 写入会让驱动板重启一次并停转,
+     * 所以限 W_IDLE; 量纲是板内的 0..1000, 出厂 0.8/0.06/0.5. */
+    BTDBG_PARAM("CHASSIS_SPD_KP",  g_ec_chassis_spd_kp,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
+    BTDBG_PARAM("CHASSIS_SPD_KI",  g_ec_chassis_spd_ki,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
+    BTDBG_PARAM("CHASSIS_SPD_KD",  g_ec_chassis_spd_kd,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
 
     /* --- 铲斗舵机安全限位 --- */
     BTDBG_PARAM("SERVO_MIN_DEG",   g_ec_servo_min_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,    0.0f,   270.0f),
