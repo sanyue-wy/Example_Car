@@ -51,10 +51,11 @@ extern bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is
  * 运行期状态 (急停/故障入口与核心接入共用, 故放在 gate 之外)
  *============================================================================*/
 static uint8_t  s_core_inited = 0u;          /* BtDbg_Init 是否已调用 */
-static uint8_t  s_motion_active = 0u;        /* 有带 timeout 的动作在跑 */
+static uint8_t  s_motion_active = 0u;        /* 有需要跟踪终态或 timeout 的动作在跑 */
 static uint8_t  s_motion_is_chassis = 0u;    /* 当前动作是否由底盘轮驱动(FB 守卫只对底盘有效) */
 static uint8_t  s_motion_is_cmotion = 0u;    /* 当前动作是否由 ChassisMotion 状态机管理 */
 #if (DEBUG_VISION_ENABLE == 1)
+static uint8_t  s_motion_has_deadline = 0u;  /* 仅 s_motion_active 为真时读取 */
 static uint32_t s_motion_deadline_ms = 0u;
 #endif
 
@@ -187,10 +188,22 @@ static void port_arm_motion_timeout(uint32_t now_ms, uint16_t timeout_ms,
 {
     if (timeout_ms == 0u)
     {
-        /* timeout_ms==0: 一直执行到收到停止指令或 1500ms 看门狗 (核心看门狗兜底) */
-        s_motion_active = 0u;
-        s_motion_is_chassis = 0u;
-        s_motion_is_cmotion = 0u;
+        if (is_cmotion != 0u)
+        {
+            /* 运动层使用默认 timeout: 仍跟踪终态与反馈, 仅禁用端口 deadline. */
+            s_motion_active = 1u;
+            s_motion_is_chassis = is_chassis;
+            s_motion_is_cmotion = 1u;
+            s_motion_has_deadline = 0u;
+        }
+        else
+        {
+            /* 非 ChassisMotion 保持原行为, 由停止指令或核心看门狗兜底. */
+            s_motion_active = 0u;
+            s_motion_is_chassis = 0u;
+            s_motion_is_cmotion = 0u;
+            s_motion_has_deadline = 0u;
+        }
     }
     else
     {
@@ -199,6 +212,7 @@ static void port_arm_motion_timeout(uint32_t now_ms, uint16_t timeout_ms,
          * 升降/舵机动作必须置 0, 否则 "到位保持不动" 会被误判成 0x10 无反馈. */
         s_motion_is_chassis = is_chassis;
         s_motion_is_cmotion = is_cmotion;
+        s_motion_has_deadline = 1u;
         s_motion_deadline_ms = now_ms + (uint32_t)timeout_ms;
     }
 }
@@ -467,11 +481,11 @@ void PortExampleCar_TelemetryTick(uint32_t now)
 /* ---- 无编码器反馈 300ms 保护 (FB_GUARD_EN) ---- */
 static void port_fb_guard(uint32_t now)
 {
-    static uint32_t s_last_count_sum = 0u;
+    static int32_t  s_last_count[CHASSIS_MOTOR_NUM];
     static uint32_t s_last_change_ms = 0u;
     static uint8_t  s_started = 0u;
     struct AT8236_Object *board = App_GetBoard();
-    uint32_t sum = 0u;
+    uint8_t changed = 0u;
     uint8_t i;
 
     /* 只有"由底盘轮驱动"的动作才适用本守卫: 累加的是 4 路底盘编码器,
@@ -485,20 +499,24 @@ static void port_fb_guard(uint32_t now)
 
     for (i = 0u; i < CHASSIS_MOTOR_NUM; i++)
     {
-        sum += (uint32_t)AT8236_GetEncoderTotal(board, i);
+        int32_t count = AT8236_GetEncoderTotal(board, i);
+
+        if (!s_started || (count != s_last_count[i]))
+        {
+            changed = 1u;
+        }
+        s_last_count[i] = count;
     }
 
     if (!s_started)
     {
         s_started = 1u;
-        s_last_count_sum = sum;
         s_last_change_ms = now;
         return;
     }
 
-    if (sum != s_last_count_sum)
+    if (changed != 0u)
     {
-        s_last_count_sum = sum;
         s_last_change_ms = now;
         return;
     }
@@ -661,6 +679,12 @@ void PortExampleCar_Run(uint32_t now)
             {
                 port_motion_timeout();
             }
+            else if (motion_state == CMOTION_FAULT)
+            {
+                /* 防御性复用 0x10; 硬停清除 active, 避免同拍再命中 deadline. */
+                PortExampleCar_ReportFault(BTDBG_R_FAULT_NO_FB);
+                BtDbg_NotifyMotionDone();
+            }
             else
             {
                 port_finish_motion();
@@ -669,7 +693,7 @@ void PortExampleCar_Run(uint32_t now)
     }
 
     /* 端口级 timeout 兜底: 软停并报告, 不锁存急停故障. */
-    if (s_motion_active && ((int32_t)(now - s_motion_deadline_ms) >= 0))
+    if (s_motion_active && s_motion_has_deadline && ((int32_t)(now - s_motion_deadline_ms) >= 0))
     {
         port_motion_timeout();
     }

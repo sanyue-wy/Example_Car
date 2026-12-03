@@ -38,6 +38,8 @@ extern float         g_stub_lift_pos_kp, g_stub_lift_spd_kp;
 extern float         g_ec_lift_pos_kp, g_ec_lift_spd_kp;
 extern uint32_t      g_stub_tick;
 extern int32_t       g_stub_encoder_total;
+extern int32_t       g_stub_encoder_wheel_totals[4];
+extern int           g_stub_encoder_wheel_mode;
 extern int           g_stub_motion_state;
 extern int           g_stub_at8236_stop_calls;
 extern int           g_stub_chassis_stop_calls;
@@ -85,6 +87,8 @@ extern float         g_ec_servo_min_deg;
 extern float         g_ec_servo_max_deg;
 
 #ifdef BTDBG_HOST_REAL_CORE
+#include "btdbg_proto.h"  /* 协议测试载荷的大端编码 */
+
 /*==============================================================================
  * 用例 4: 真实 btdbg_core + 完整 COBS/CRC 协议帧
  *   - 进入 FAULT 后, 经协议帧写 ESTOP_RESET=1: 权限放行 -> 清锁存 -> STATE(IDLE);
@@ -237,7 +241,31 @@ static int run_protocol_test(void)
     assert(n >= 3 && raw[2] == BTDBG_OK);
     assert(g_ec_chassis_v_max == 350.0f);
 
-    printf("ALL PASS: port_protocol (real btdbg core: FAULT/ESTOP_RESET/W_IDLE over COBS+CRC)\n");
+    /* --- 4e. 0x34 timeout_ms=0 到位后解除看门狗, 不再产生 0x07 --- */
+    Stub_ClearTx();
+    g_stub_tick = 2000u;
+    g_stub_motion_state = CMOTION_RUN;
+    pl[0] = 1u;
+    btdbg_put_f32(pl + 1u, 100.0f);
+    btdbg_put_f32(pl + 5u, 50.0f);
+    btdbg_put_u16(pl + 9u, 0u);
+    assert(proto_send(BTDBG_CMD_CHASSIS_MOVE, ++seq, pl, 11u) == 0);
+    n = proto_take_resp(BTDBG_CMD_CHASSIS_MOVE, seq, raw, sizeof raw, 0);
+    assert(n >= 3 && raw[2] == BTDBG_OK);
+    assert(BtDbg_IsWatchdogArmed() == true);
+    mark = g_stub_tx_count;
+
+    g_stub_motion_state = CMOTION_DONE;
+    PortExampleCar_Run(g_stub_tick);
+    assert(BtDbg_IsWatchdogArmed() == false);
+    assert(proto_has_state(mark, BTDBG_ST_IDLE, 0u));
+    g_stub_tick += 1600u;
+    PortExampleCar_Run(g_stub_tick);
+    assert(!proto_has_state(mark, BTDBG_ST_IDLE, BTDBG_R_WDG_TIMEOUT));
+    assert(!DC_Motor_IsEmergencyStopped());
+    g_stub_motion_state = CMOTION_IDLE;
+
+    printf("ALL PASS: port_protocol (real btdbg core: FAULT/ESTOP_RESET/W_IDLE/zero-timeout watchdog over COBS+CRC)\n");
     return 0;
 }
 #endif /* BTDBG_HOST_REAL_CORE */
@@ -580,6 +608,173 @@ int main(void)
         assert(!DC_Motor_IsEmergencyStopped());
         (void)app->on_chassis_move(0u, 0.0f, 0.0f, 0u);        /* 收尾: 停车 */
     }
+
+    /* --- 3l. 0x34 timeout_ms=0 仍跟踪 DONE, 但不沿用旧端口 deadline --- */
+    g_stub_tick = 14000u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 100u) == BTDBG_OK);
+    assert(app->on_chassis_move(0u, 0.0f, 0.0f, 0u) == BTDBG_OK); /* 旧 deadline=14100 */
+    g_stub_tick = 14050u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 0u) == BTDBG_OK);
+    g_stub_notify_calls = 0;
+    {
+        int i;
+        int stop_calls = g_stub_chassis_stop_calls;
+        int emergency_calls = g_stub_emergency_stop_calls;
+
+        for (i = 0; i < 6; i++)
+        {
+            g_stub_encoder_total++;              /* 每拍有反馈, 只验证端口 deadline */
+            PortExampleCar_Run(g_stub_tick);
+            assert(g_stub_motion_state == CMOTION_RUN);
+            assert(g_stub_chassis_stop_calls == stop_calls);
+            assert(g_stub_notify_calls == 0);
+            assert(g_stub_state != BTDBG_ST_FAULT);
+            assert(g_stub_reason != BTDBG_R_MOTION_TIMEOUT);
+            assert(g_stub_emergency_stop_calls == emergency_calls);
+            g_stub_tick += 400u;
+        }
+
+        g_stub_motion_state = CMOTION_DONE;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == 0u);
+        assert(g_stub_notify_calls == 1);
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_notify_calls == 1);
+        g_stub_tick += 800u;                       /* DONE 后静止不误报 NO_FB */
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == 0u);
+        assert(g_stub_chassis_stop_calls == stop_calls);
+        assert(g_stub_emergency_stop_calls == emergency_calls);
+        assert(!DC_Motor_IsEmergencyStopped());
+    }
+    g_stub_motion_state = CMOTION_IDLE;
+
+    /* --- 3m. 0x34 timeout_ms=0 仍启用 800ms 无反馈守护, fail-closed --- */
+    g_stub_tick = 18000u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 0u) == BTDBG_OK);
+    {
+        int emergency_calls = g_stub_emergency_stop_calls;
+        int stop_calls = g_stub_at8236_stop_calls;
+
+        PortExampleCar_Run(g_stub_tick);           /* 静止反馈基线 */
+        g_stub_tick += 799u;
+        PortExampleCar_Run(g_stub_tick);
+        assert(!DC_Motor_IsEmergencyStopped());
+        g_stub_tick++;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_state == BTDBG_ST_FAULT);
+        assert(g_stub_reason == BTDBG_R_FAULT_NO_FB);
+        assert(DC_Motor_IsEmergencyStopped());
+        assert(g_stub_emergency_stop_calls == emergency_calls + 1);
+        assert(g_stub_at8236_stop_calls == stop_calls + 1);
+        assert(app->on_chassis_move(1u, 100.0f, 50.0f, 0u) == BTDBG_E_STATE);
+    }
+    reset_estop(cfg);
+    g_stub_motion_state = CMOTION_IDLE;
+    assert(!DC_Motor_IsEmergencyStopped());
+
+    /* --- 3n. timeout_ms=0 时仍跟踪运动层超时并正常停车 --- */
+    g_stub_tick = 18500u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 0u) == BTDBG_OK);
+    g_stub_notify_calls = 0;
+    {
+        int stop_calls = g_stub_chassis_stop_calls;
+        int emergency_calls = g_stub_emergency_stop_calls;
+
+        g_stub_motion_state = CMOTION_TIMEOUT;
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == BTDBG_R_MOTION_TIMEOUT);
+        assert(g_stub_chassis_stop_calls == stop_calls + 1);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_emergency_stop_calls == emergency_calls);
+        assert(!DC_Motor_IsEmergencyStopped());
+    }
+    g_stub_motion_state = CMOTION_IDLE;
+
+    /* --- 3o. 对向轮计数互相抵消时, 逐轮反馈守卫仍识别到底盘在运动 --- */
+    g_stub_tick = 19000u;
+    g_stub_encoder_wheel_mode = 1;
+    g_stub_encoder_wheel_totals[0] = 100;
+    g_stub_encoder_wheel_totals[1] = -100;
+    g_stub_encoder_wheel_totals[2] = 100;
+    g_stub_encoder_wheel_totals[3] = -100;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 0u) == BTDBG_OK);
+    PortExampleCar_Run(g_stub_tick);             /* 四轮反馈基线 */
+    {
+        int step;
+        int emergency_calls = g_stub_emergency_stop_calls;
+
+        for (step = 0; step < 5; step++)
+        {
+            g_stub_encoder_wheel_totals[0]++;
+            g_stub_encoder_wheel_totals[1]--;
+            g_stub_encoder_wheel_totals[2]++;
+            g_stub_encoder_wheel_totals[3]--;
+            g_stub_tick += 200u;                 /* 每次总和仍为零 */
+            PortExampleCar_Run(g_stub_tick);
+            assert(g_stub_state != BTDBG_ST_FAULT);
+            assert(!DC_Motor_IsEmergencyStopped());
+            assert(g_stub_emergency_stop_calls == emergency_calls);
+        }
+
+        g_stub_motion_state = CMOTION_DONE;
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == 0u);
+        assert(!DC_Motor_IsEmergencyStopped());
+    }
+    g_stub_encoder_wheel_mode = 0;
+    g_stub_motion_state = CMOTION_IDLE;
+
+    /* --- 3p. 纯桩注入 CMOTION_FAULT: 同拍 deadline 不得覆盖 FAULT/0x10 --- */
+    g_stub_tick = 20000u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 100u) == BTDBG_OK);
+    g_stub_notify_calls = 0;
+    g_stub_encoder_total++;
+    PortExampleCar_Run(g_stub_tick);
+    {
+        int state_calls = g_stub_state_calls;
+        int emergency_calls = g_stub_emergency_stop_calls;
+        int stop_calls = g_stub_at8236_stop_calls;
+        int soft_stop_calls = g_stub_chassis_stop_calls;
+        int straight_calls = g_stub_straight_calls;
+
+        g_stub_motion_state = CMOTION_FAULT;
+        g_stub_tick += 100u;                       /* 与端口 deadline 同拍 */
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_state == BTDBG_ST_FAULT);
+        assert(g_stub_reason == BTDBG_R_FAULT_NO_FB);
+        assert(g_stub_state_calls == state_calls + 1);
+        assert(g_stub_notify_calls == 1);
+        assert(DC_Motor_IsEmergencyStopped());
+        assert(g_stub_emergency_stop_calls == emergency_calls + 1);
+        assert(g_stub_at8236_stop_calls == stop_calls + 1);
+        assert(g_stub_chassis_stop_calls == soft_stop_calls);
+
+        g_stub_tick += 900u;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_state == BTDBG_ST_FAULT);
+        assert(g_stub_reason == BTDBG_R_FAULT_NO_FB);
+        assert(g_stub_state_calls == state_calls + 1);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_chassis_stop_calls == soft_stop_calls);
+        assert(app->on_chassis_move(1u, 100.0f, 50.0f, 100u) == BTDBG_E_STATE);
+        assert(g_stub_straight_calls == straight_calls);
+        assert(DC_Motor_IsEmergencyStopped());
+    }
+    reset_estop(cfg);
+    g_stub_motion_state = CMOTION_IDLE;
+    assert(!DC_Motor_IsEmergencyStopped());
 
     /* --- 4. 本地物理急停 -> STATE(IDLE, 0x08) --- */
     g_stub_state_calls = 0;

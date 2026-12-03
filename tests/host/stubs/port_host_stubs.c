@@ -61,6 +61,8 @@ bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is_priori
  *============================================================================*/
 int g_stub_at8236_stop_calls = 0;
 int32_t g_stub_encoder_total = 0;
+int32_t g_stub_encoder_wheel_totals[AT8236_MOTOR_NUM] = {0, 0, 0, 0};
+int g_stub_encoder_wheel_mode = 0;
 struct AT8236_Object { int dummy; };
 static struct AT8236_Object s_board;
 UART_PortObject uart1_port;
@@ -100,7 +102,11 @@ uint8_t AT8236_SetUpload(struct AT8236_Object *dev, uint8_t a, uint8_t b, uint8_
 { (void)dev; (void)a; (void)b; (void)c; return 0u; }
 int32_t AT8236_GetEncoderTotal(const struct AT8236_Object *dev, uint8_t index)
 {
-    (void)dev; (void)index;
+    (void)dev;
+    if ((g_stub_encoder_wheel_mode != 0) && (index < AT8236_MOTOR_NUM))
+    {
+        return g_stub_encoder_wheel_totals[index];
+    }
     return g_stub_encoder_total;
 }
 
