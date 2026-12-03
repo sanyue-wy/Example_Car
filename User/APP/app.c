@@ -635,9 +635,18 @@ void App_InitDrivers(void)
     {
 #if defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET == 1)
         /* 【临时诊断】把驱动板恢复出厂设置($flash_reset#). 用于清除此前误下发的
-         * $wdiameter/$mline 等被板子持久化的配置. 烧一次即可, 之后烧回正常固件. */
-        (void)AT8236_ResetFactory(&s_board);
-        HAL_Delay(200U);
+         * $wdiameter/$mline 等被板子持久化的配置. 烧一次即可, 之后烧回正常固件.
+         *
+         * 驱动板上电比 MCU 慢, 而 AT8236_Send 只把字节排进 UART, 不确认板子收到;
+         * 上电瞬间只发一次可能静默丢失, 让恢复镜像看起来"没生效". 连发 3 次、
+         * 每次间隔 500 ms 覆盖板子 boot 窗口; 结束后再等 800 ms, 让最后一次 reset
+         * 引起的重启完成, 避免后面的 Chassis_Init/upload 抢在板子起来之前. */
+        for (uint8_t reset_try = 0U; reset_try < 3U; reset_try++)
+        {
+            (void)AT8236_ResetFactory(&s_board);
+            HAL_Delay(500U);
+        }
+        HAL_Delay(800U);
 #endif
         Chassis_DefaultConfig(&ch_cfg);
         ch_cfg.track_width_mm     = TRACK_WIDTH_MM;
@@ -648,8 +657,7 @@ void App_InitDrivers(void)
         ch_cfg.linear_accel_mmps2 = CHASSIS_ACC_MMS2;
         ch_cfg.angular_accel_dps2 = CHASSIS_ACC_DPS2;
         memcpy(ch_cfg.wheel_map, s_wheel_map, sizeof(ch_cfg.wheel_map));
-        /* 实车电机方向与底盘约定相反(正指令=后退), 四轮指令/反馈一起取反,
-           见 app_config.h 的 CHASSIS_INVERT_MASK。 */
+        /* 指令换向与编码器位移方向分别配置, 两者都见 app_config.h。 */
         ch_cfg.invert_mask        = CHASSIS_INVERT_MASK;
         ch_cfg.feedback_invert_mask = CHASSIS_FEEDBACK_INVERT_MASK;
 
