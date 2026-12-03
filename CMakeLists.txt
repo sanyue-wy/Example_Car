@@ -169,6 +169,13 @@ target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE
 #-----------------------------------------------------------------------------
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE -Os)
+    # 注意: 上面只作用于 ${CMAKE_PROJECT_NAME}. HAL/CMSIS 编在独立的
+    # STM32_Drivers OBJECT 库里, 默认仍是工具链 Debug 的 -O0 —— 这部分在
+    # DebugVision 构建里占 Flash 的大头. 一并对齐到 -Os (与 Match/Release
+    # 对 HAL 的编译选项一致), 纯构建选项变更, 不改变任何运行语义.
+    if(TARGET STM32_Drivers)
+        target_compile_options(STM32_Drivers PRIVATE -Os)
+    endif()
 endif()
 
 # Remove wrong libob.a library dependency when using cpp files

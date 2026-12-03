@@ -36,9 +36,23 @@ float  g_stub_lift_speed  = -1.0f;
 uint32_t g_stub_tick = 1000u;
 uint32_t HAL_GetTick(void) { return g_stub_tick; }
 
+/* 协议帧捕获: 供 test_port_example_car.c 的"真实核心 + 完整 COBS/CRC 帧"用例
+ * 回读核心发出的应答/事件帧. 普通桩测试不读取, 无副作用. */
+uint8_t  g_stub_tx_frames[32][BTDBG_MAX_FRAME];
+uint16_t g_stub_tx_lens[32];
+int      g_stub_tx_count = 0;
+
+void Stub_ClearTx(void) { g_stub_tx_count = 0; }
+
 bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is_priority)
 {
-    (void)frame; (void)len; (void)is_priority;
+    (void)is_priority;
+    if (g_stub_tx_count < 32 && len <= BTDBG_MAX_FRAME)
+    {
+        memcpy(g_stub_tx_frames[g_stub_tx_count], frame, len);
+        g_stub_tx_lens[g_stub_tx_count] = len;
+        g_stub_tx_count++;
+    }
     return true;
 }
 
@@ -147,7 +161,10 @@ uint8_t Bucket_SetAngle(uint16_t deg) { g_stub_bucket_angle = (int)deg; return 0
 
 /*==============================================================================
  * btdbg 核心桩
+ *   定义 BTDBG_HOST_REAL_CORE 时改用真实 btdbg_core.c, 本段桩必须整体排除,
+ *   否则同名强符号冲突. 此时 g_stub_cfg 保持 NULL, 用例据此确认走的是真实核心.
  *============================================================================*/
+#ifndef BTDBG_HOST_REAL_CORE
 void BtDbg_Init(const BtDbg_Config_t *cfg)
 {
     static BtDbg_Config_t s_cfg;
@@ -175,3 +192,4 @@ bool BtDbg_TelemetryDue(uint8_t ch) { (void)ch; return false; }
 
 static btdbg_stats_t s_stats;
 const btdbg_stats_t *BtDbg_GetStats(void) { return &s_stats; }
+#endif /* !BTDBG_HOST_REAL_CORE */

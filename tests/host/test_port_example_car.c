@@ -48,6 +48,13 @@ extern bool          DC_Motor_IsEmergencyStopped(void);
 extern uint8_t       g_ec_estop_reset;
 extern uint8_t       g_ec_fb_guard_en;
 
+/* 桩捕获的核心 TX 帧 (port_host_stubs.c) */
+extern uint8_t  g_stub_tx_frames[32][BTDBG_MAX_FRAME];
+extern uint16_t g_stub_tx_lens[32];
+extern int      g_stub_tx_count;
+void Stub_ClearTx(void);
+
+#ifndef BTDBG_HOST_REAL_CORE
 static const btdbg_param_t *find_param(const char *id)
 {
     uint16_t i;
@@ -70,14 +77,176 @@ static void reset_estop(const BtDbg_Config_t *cfg)
     g_ec_estop_reset = 1u;
     cfg->on_param_changed(param);
 }
+#endif
 
 /* 舵机行程来自参数默认值 (params_example_car.c)。不要写死数字: 换车/重新标定
  * 时这两个值会变(曾为 0/270, 现车实测 90/180), 写死会让测试与实车脱节。 */
 extern float         g_ec_servo_min_deg;
 extern float         g_ec_servo_max_deg;
 
+#ifdef BTDBG_HOST_REAL_CORE
+/*==============================================================================
+ * 用例 4: 真实 btdbg_core + 完整 COBS/CRC 协议帧
+ *   - 进入 FAULT 后, 经协议帧写 ESTOP_RESET=1: 权限放行 -> 清锁存 -> STATE(IDLE);
+ *   - 随后经协议帧写普通 W_IDLE 参数成功.
+ * 不直接调用内部回调 (on_param_changed), 全部走 BtDbg_BuildFrame/RxByte/Poll.
+ *============================================================================*/
+extern float g_ec_chassis_v_max;
+
+/* 解码一帧线缆数据 (COBS(payload||CRC16)) -> 返回 L2 长度, 0=失败. */
+static int proto_decode(const uint8_t *wire, uint16_t wl, uint8_t *raw, size_t cap)
+{
+    uint8_t tmp[BTDBG_MAX_FRAME];
+    size_t  n;
+    uint16_t crc;
+
+    if (wl < 3u || wire[wl - 1u] != 0x00u) { return 0; }
+    n = btdbg_cobs_decode(wire, (size_t)wl - 1u, tmp, sizeof tmp);
+    if (n < 3u) { return 0; }
+    crc = btdbg_crc16(tmp, n - 2u);
+    if (tmp[n - 2u] != (uint8_t)(crc >> 8) || tmp[n - 1u] != (uint8_t)crc)
+    {
+        return 0;
+    }
+    n -= 2u;
+    if (n > cap) { n = cap; }
+    memcpy(raw, tmp, n);
+    return (int)n;
+}
+
+/* 把一帧请求编码并喂给核心: 逐字节入 RX 环 + Poll (与真实 ISR/主循环一致). */
+static int proto_send(uint8_t cmd, uint8_t seq, const uint8_t *pl, size_t pn)
+{
+    uint8_t wire[BTDBG_MAX_FRAME];
+    size_t  n = BtDbg_BuildFrame(cmd, seq, pl, pn, wire, sizeof wire);
+    size_t  i;
+
+    if (n == 0u) { return -1; }
+    for (i = 0u; i < n; i++) { BtDbg_RxByte(wire[i]); }
+    BtDbg_Poll();
+    return 0;
+}
+
+/* 在 [from, g_stub_tx_count) 中找请求 cmd 的应答帧, 返回 L2 长度 (0=未找到). */
+static int proto_take_resp(uint8_t cmd, uint8_t seq, uint8_t *raw, size_t cap, int from)
+{
+    int i;
+
+    for (i = from; i < g_stub_tx_count; i++)
+    {
+        int n = proto_decode(g_stub_tx_frames[i], g_stub_tx_lens[i], raw, cap);
+
+        if (n >= 3 && raw[0] == (uint8_t)(cmd | 0x80u) && raw[1] == seq)
+        {
+            return n;
+        }
+    }
+    return 0;
+}
+
+/* 在 [from, g_stub_tx_count) 中找 EVT_STATE(st, reason). */
+static int proto_has_state(int from, uint8_t st, uint8_t reason)
+{
+    int i;
+
+    for (i = from; i < g_stub_tx_count; i++)
+    {
+        uint8_t raw[BTDBG_MAX_FRAME];
+        int n = proto_decode(g_stub_tx_frames[i], g_stub_tx_lens[i], raw, sizeof raw);
+
+        if (n == 4 && raw[0] == BTDBG_EVT_STATE &&
+            raw[2] == st && raw[3] == reason)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* SET 载荷: [len][id][type][u32 BE]. */
+static size_t proto_set_payload(uint8_t *pl, const char *id, uint8_t type, uint32_t v)
+{
+    size_t l = strlen(id);
+
+    pl[0] = (uint8_t)l;
+    memcpy(pl + 1u, id, l);
+    pl[1u + l] = type;
+    pl[2u + l] = (uint8_t)(v >> 24);
+    pl[3u + l] = (uint8_t)(v >> 16);
+    pl[4u + l] = (uint8_t)(v >> 8);
+    pl[5u + l] = (uint8_t)v;
+    return 6u + l;
+}
+
+static int run_protocol_test(void)
+{
+    uint8_t  pl[32], raw[64];
+    size_t   pn;
+    int      n, mark;
+    uint8_t  seq = 1u;
+    float    f350 = 350.0f;
+    uint32_t bits = 0u;
+
+    PortExampleCar_Init();
+    /* 真实核心不走核心桩, 桩配置指针保持 NULL (确认链接的是 btdbg_core.c). */
+    assert(g_stub_cfg == NULL);
+    Stub_ClearTx();
+    g_stub_tick = 1000u;
+
+    /* --- 4a. 业务上报 -> BTDBG_ST_FAULT --- */
+    PortExampleCar_ReportFault(BTDBG_R_FAULT_NO_FB);
+    assert(DC_Motor_IsEmergencyStopped());
+    assert(proto_has_state(0, BTDBG_ST_FAULT, BTDBG_R_FAULT_NO_FB));
+
+    /* 用 PING 从协议侧确认状态机确实在 FAULT. */
+    mark = g_stub_tx_count;
+    assert(proto_send(BTDBG_CMD_PING, seq, NULL, 0u) == 0);
+    n = proto_take_resp(BTDBG_CMD_PING, seq, raw, sizeof raw, mark);
+    assert(n == 4 && raw[2] == BTDBG_OK && raw[3] == BTDBG_ST_FAULT);
+
+    /* --- 4b. FAULT 态写普通 W_IDLE-only 参数 -> 4(StateNotAllowed) --- */
+    memcpy(&bits, &f350, sizeof bits);
+    mark = g_stub_tx_count;
+    pn = proto_set_payload(pl, "CHASSIS_V_MAX", BTDBG_F32, bits);
+    assert(proto_send(BTDBG_CMD_SET, ++seq, pl, pn) == 0);
+    n = proto_take_resp(BTDBG_CMD_SET, seq, raw, sizeof raw, mark);
+    assert(n >= 3 && raw[2] == BTDBG_E_STATE);
+    assert(g_ec_chassis_v_max != 350.0f);
+
+    /* --- 4c. FAULT 态写 ESTOP_RESET=1 -> OK, 清锁存, STATE(IDLE, 0x01) --- */
+    mark = g_stub_tx_count;
+    pn = proto_set_payload(pl, "ESTOP_RESET", BTDBG_U8, 1u);
+    assert(proto_send(BTDBG_CMD_SET, ++seq, pl, pn) == 0);
+    n = proto_take_resp(BTDBG_CMD_SET, seq, raw, sizeof raw, mark);
+    assert(n >= 3 && raw[2] == BTDBG_OK);            /* 权限放行 */
+    assert(g_ec_estop_reset == 0u);                  /* 动作型参数自动清回 0 */
+    assert(!DC_Motor_IsEmergencyStopped());          /* 急停锁存已清除 */
+    assert(proto_has_state(mark, BTDBG_ST_IDLE, BTDBG_R_IDLE_CONN));
+
+    /* 协议侧再次确认状态已回到 IDLE. */
+    mark = g_stub_tx_count;
+    assert(proto_send(BTDBG_CMD_PING, ++seq, NULL, 0u) == 0);
+    n = proto_take_resp(BTDBG_CMD_PING, seq, raw, sizeof raw, mark);
+    assert(n == 4 && raw[2] == BTDBG_OK && raw[3] == BTDBG_ST_IDLE);
+
+    /* --- 4d. 随后经协议帧写普通 W_IDLE 参数成功 --- */
+    mark = g_stub_tx_count;
+    pn = proto_set_payload(pl, "CHASSIS_V_MAX", BTDBG_F32, bits);
+    assert(proto_send(BTDBG_CMD_SET, ++seq, pl, pn) == 0);
+    n = proto_take_resp(BTDBG_CMD_SET, seq, raw, sizeof raw, mark);
+    assert(n >= 3 && raw[2] == BTDBG_OK);
+    assert(g_ec_chassis_v_max == 350.0f);
+
+    printf("ALL PASS: port_protocol (real btdbg core: FAULT/ESTOP_RESET/W_IDLE over COBS+CRC)\n");
+    return 0;
+}
+#endif /* BTDBG_HOST_REAL_CORE */
+
 int main(void)
 {
+#if defined(BTDBG_HOST_REAL_CORE)
+    return run_protocol_test();
+#else
     const BtDbg_Config_t   *cfg;
     const BtDbg_AppHooks_t *app;
     float clamped = -1.0f;
@@ -302,6 +471,116 @@ int main(void)
         assert(app->on_chassis_move(0u, 0.0f, 0.0f, 0u) == BTDBG_OK);
     }
 
+    /* --- 3h. 单轮期间底盘状态机为 CMOTION_IDLE: 轮询不得误清 s_motion_active ---
+     * 单轮是绕过 ChassisMotion 直发驱动板的, 它的 active 状态只由端口 deadline 收尾;
+     * 若轮询看到 CMOTION_IDLE 就清标志, 单轮会变成"永不超时/永不停车". */
+    g_stub_tick = 9000u;
+    g_stub_motion_state = CMOTION_IDLE;
+    assert(app->on_motor_ctrl(0u, 3u, 50.0f, 100u) == BTDBG_OK);
+    assert(PortExampleCar_SingleWheelActive());
+    g_stub_notify_calls = 0;
+    {
+        int stop_calls = g_stub_at8236_stop_calls;
+        int emergency_calls = g_stub_emergency_stop_calls;
+
+        PortExampleCar_Run(9001u);                 /* IDLE 不得清除运动状态 */
+        assert(PortExampleCar_SingleWheelActive());
+        assert(g_stub_notify_calls == 0);
+        PortExampleCar_Run(9100u);                 /* 端口 deadline 到达 -> 软停 */
+        assert(!PortExampleCar_SingleWheelActive());
+        assert(g_stub_at8236_stop_calls == stop_calls + 1);
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == BTDBG_R_MOTION_TIMEOUT);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_emergency_stop_calls == emergency_calls);
+        assert(!DC_Motor_IsEmergencyStopped());
+    }
+
+    /* --- 3i. 超时竞争 A: CMOTION_TIMEOUT 先到, 端口 deadline 后到 --- */
+    g_stub_tick = 10000u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 1000u) == BTDBG_OK);  /* 端口 deadline=11000 */
+    g_stub_notify_calls = 0;
+    {
+        int stop_calls = g_stub_chassis_stop_calls;
+        int emergency_calls = g_stub_emergency_stop_calls;
+
+        PortExampleCar_Run(10000u);                /* 反馈守卫基线 */
+        g_stub_motion_state = CMOTION_TIMEOUT;
+        PortExampleCar_Run(10500u);                /* 运动层先到: 软停 + 通知一次 */
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == BTDBG_R_MOTION_TIMEOUT);   /* 可区分: 0x09 非 0x10 */
+        assert(g_stub_reason != BTDBG_R_FAULT_NO_FB);
+        assert(g_stub_chassis_stop_calls == stop_calls + 1);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_emergency_stop_calls == emergency_calls);
+        assert(!DC_Motor_IsEmergencyStopped());
+
+        PortExampleCar_Run(11001u);                /* 端口 deadline 后到: 幂等 */
+        assert(g_stub_chassis_stop_calls == stop_calls + 1);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == BTDBG_R_MOTION_TIMEOUT);
+        assert(g_stub_emergency_stop_calls == emergency_calls);
+        assert(!DC_Motor_IsEmergencyStopped());
+    }
+
+    /* --- 3j. 超时竞争 B: 端口 deadline 先到, CMOTION_TIMEOUT 后到 --- */
+    g_stub_tick = 12000u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 500u) == BTDBG_OK);   /* 端口 deadline=12500 */
+    g_stub_notify_calls = 0;
+    {
+        int stop_calls = g_stub_chassis_stop_calls;
+        int emergency_calls = g_stub_emergency_stop_calls;
+
+        PortExampleCar_Run(12500u);                /* 端口先到: 软停 + 通知一次 */
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == BTDBG_R_MOTION_TIMEOUT);
+        assert(g_stub_chassis_stop_calls == stop_calls + 1);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_emergency_stop_calls == emergency_calls);
+        assert(!DC_Motor_IsEmergencyStopped());
+
+        g_stub_motion_state = CMOTION_TIMEOUT;
+        PortExampleCar_Run(12600u);                /* 运动层后到: 幂等, 不重复通知 */
+        assert(g_stub_chassis_stop_calls == stop_calls + 1);
+        assert(g_stub_notify_calls == 1);
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == BTDBG_R_MOTION_TIMEOUT);
+        assert(g_stub_emergency_stop_calls == emergency_calls);
+        assert(!DC_Motor_IsEmergencyStopped());
+    }
+
+    /* --- 3k. 两次 0x34 间隔 >800ms 且编码器不变: 不误报 NO_FB, 第二次仍可启动 --- */
+    g_stub_tick = 13000u;
+    g_stub_encoder_total = 0;
+    g_stub_motion_state = CMOTION_RUN;
+    {
+        int straight_calls = g_stub_straight_calls;
+
+        assert(app->on_chassis_move(1u, 100.0f, 50.0f, 1500u) == BTDBG_OK);
+        g_stub_notify_calls = 0;
+        PortExampleCar_Run(13000u);                /* 反馈守卫基线 */
+        g_stub_motion_state = CMOTION_DONE;
+        PortExampleCar_Run(13100u);                /* 到位, 退出 CMOTION_RUN */
+        assert(g_stub_state == BTDBG_ST_IDLE);
+        assert(g_stub_reason == 0u);
+        assert(g_stub_notify_calls == 1);
+
+        PortExampleCar_Run(13950u);                /* 静止 >800ms, 编码器不变 */
+        assert(g_stub_state != BTDBG_ST_FAULT);
+        assert(g_stub_reason == 0u);
+        assert(g_stub_notify_calls == 1);
+        assert(!DC_Motor_IsEmergencyStopped());
+
+        g_stub_motion_state = CMOTION_RUN;
+        assert(app->on_chassis_move(1u, 100.0f, 50.0f, 1500u) == BTDBG_OK);
+        assert(g_stub_straight_calls == straight_calls + 2);   /* 第二次正常启动 */
+        assert(!DC_Motor_IsEmergencyStopped());
+        (void)app->on_chassis_move(0u, 0.0f, 0.0f, 0u);        /* 收尾: 停车 */
+    }
+
     /* --- 4. 本地物理急停 -> STATE(IDLE, 0x08) --- */
     g_stub_state_calls = 0;
     g_stub_state = (btdbg_state_t)0;
@@ -327,4 +606,5 @@ int main(void)
 
     printf("ALL PASS: port_example_car (hooks/range/motion timeout/feedback/estop reset)\n");
     return 0;
+#endif /* BTDBG_HOST_REAL_CORE */
 }
