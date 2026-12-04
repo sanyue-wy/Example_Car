@@ -262,12 +262,14 @@ uint8_t ChassisMotion_SetVelocity(float v_mms, float w_dps)
 
 void ChassisMotion_Stop(void)
 {
+    uint32_t primask;
+
     if (s_chassis == NULL)
     {
         return;
     }
-    /* P1-4: 先落新状态, 再动 Chassis; 全程关中断, 防止 5ms 中断
-       在两行之间用旧的 s_action 继续算一拍 */
+    /* P1-4: 状态与 Chassis 请求一起落地, 嵌套调用不打开调用者已关闭的中断。 */
+    primask = __get_PRIMASK();
     __disable_irq();
     if (s_state == CMOTION_RUN)
     {
@@ -278,23 +280,24 @@ void ChassisMotion_Stop(void)
         s_report.elapsed_ms = HAL_GetTick() - s_start_ms;
         s_action       = CMOVE_IDLE;
     }
-    __enable_irq();
-
     (void)Chassis_Stop(s_chassis);
+    __set_PRIMASK(primask);
 }
 
 void ChassisMotion_Hold(void)
 {
+    uint32_t primask;
+
     if (s_chassis == NULL)
     {
         return;
     }
+    primask = __get_PRIMASK();
     __disable_irq();
     s_state  = CMOTION_IDLE;
     s_action = CMOVE_IDLE;
-    __enable_irq();
-
     (void)Chassis_Hold(s_chassis);
+    __set_PRIMASK(primask);
 }
 
 void ChassisMotion_Tick(void)

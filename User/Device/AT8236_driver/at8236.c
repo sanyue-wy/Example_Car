@@ -51,7 +51,9 @@ static void    AT8236_DispatchFrame(AT8236_Object *dev);
 static uint8_t AT8236_IsAckFrame(const char *frame);
 static uint8_t AT8236_ParseI32x4(const char *text, int32_t *out);
 static uint8_t AT8236_ParseF32x4(const char *text, float *out);
+static uint8_t AT8236_Submit(AT8236_Object *dev, const char *frame, uint16_t len);
 static uint8_t AT8236_Send(AT8236_Object *dev, const char *fmt, ...);
+static uint8_t AT8236_SendMotion(AT8236_Object *dev, const char *prefix, const int16_t cmd[AT8236_MOTOR_NUM]);
 static int16_t AT8236_ClampCmd(AT8236_Object *dev, int16_t value, int16_t limit);
 
 /* Private functions ----------------------------------------------------------*/
@@ -372,45 +374,104 @@ static void AT8236_DispatchFrame(AT8236_Object *dev)
 }
 
 /**
-  * @brief  组帧 + DMA 发送一条指令
-  * @retval AT8236_OK / AT8236_ERR_PARAM / AT8236_ERR_BUSY
-  * @note   发送缓冲是对象内的单缓冲, 上一帧未发完时拒绝新帧(不覆盖在途数据)
+  * @brief  提交已在调用者私有缓冲内完成的帧
+  * @note   检查空闲、拷贝、启动 IT 必须原子化; UART 只持有对象缓冲, 不持有栈指针。
+  *         临界区内没有格式化/等待, 嵌套调用恢复原 PRIMASK 而非无条件开中断。
+  */
+static uint8_t AT8236_Submit(AT8236_Object *dev, const char *frame, uint16_t len)
+{
+  uint32_t primask;
+  uint8_t ret;
+
+  if ((dev == NULL) || (dev->initialized == 0U) || (frame == NULL) ||
+      (len == 0U) || (len >= sizeof(dev->tx_buffer)))
+  {
+    return (uint8_t)AT8236_ERR_PARAM;
+  }
+
+  primask = __get_PRIMASK();
+  __disable_irq();
+  if (UART_Port_TxBusy(&dev->uart) != 0U)
+  {
+    dev->stats.tx_busy++;
+    __set_PRIMASK(primask);
+    return (uint8_t)AT8236_ERR_BUSY;
+  }
+
+  memcpy(dev->tx_buffer, frame, len);
+  dev->tx_buffer[len] = '\0';
+  ret = UART_Port_Send(&dev->uart, (uint8_t *)dev->tx_buffer, len);
+  if (ret != 0U)
+  {
+    dev->stats.tx_busy++;
+  }
+  else
+  {
+    dev->stats.tx_ok++;
+  }
+  __set_PRIMASK(primask);
+  return (ret == 0U) ? (uint8_t)AT8236_OK : (uint8_t)AT8236_ERR_BUSY;
+}
+
+/**
+  * @brief  普通配置/查询组帧; 格式化在临界区之外, 不用于中断可达的运行帧
   */
 static uint8_t AT8236_Send(AT8236_Object *dev, const char *fmt, ...)
 {
+  char frame[AT8236_TX_BUFFER_SIZE];
   va_list ap;
   int len;
-  uint8_t ret;
 
   if ((dev == NULL) || (dev->initialized == 0U) || (fmt == NULL))
   {
     return (uint8_t)AT8236_ERR_PARAM;
   }
 
-  if (UART_Port_TxBusy(&dev->uart) != 0U)
-  {
-    dev->stats.tx_busy++;
-    return (uint8_t)AT8236_ERR_BUSY;
-  }
-
   va_start(ap, fmt);
-  len = vsnprintf(dev->tx_buffer, sizeof(dev->tx_buffer), fmt, ap);
+  len = vsnprintf(frame, sizeof(frame), fmt, ap);
   va_end(ap);
-
-  if ((len <= 0) || (len >= (int)sizeof(dev->tx_buffer)))
+  if ((len <= 0) || (len >= (int)sizeof(frame)))
   {
     return (uint8_t)AT8236_ERR_PARAM;
   }
+  return AT8236_Submit(dev, frame, (uint16_t)len);
+}
 
-  ret = UART_Port_Send(&dev->uart, (uint8_t *)dev->tx_buffer, (uint16_t)len);
-  if (ret != 0U)
+/**
+  * @brief  有界整数拼帧, $spd/$pwm 及 Stop/Coast 的中断路径不进入 printf
+  */
+static uint8_t AT8236_SendMotion(AT8236_Object *dev, const char *prefix, const int16_t cmd[AT8236_MOTOR_NUM])
+{
+  char frame[32];
+  uint16_t len = 5U;  /* "$spd:" / "$pwm:" */
+
+  memcpy(frame, prefix, len);
+  for (uint8_t i = 0U; i < AT8236_MOTOR_NUM; i++)
   {
-    dev->stats.tx_busy++;
-    return (uint8_t)AT8236_ERR_BUSY;
-  }
+    char digits[5];
+    uint8_t count = 0U;
+    int32_t value = cmd[i];
 
-  dev->stats.tx_ok++;
-  return (uint8_t)AT8236_OK;
+    if (value < 0)
+    {
+      if (len >= sizeof(frame) - 1U) { return (uint8_t)AT8236_ERR_PARAM; }
+      frame[len++] = '-';
+      value = -value;
+    }
+    do
+    {
+      digits[count++] = (char)('0' + value % 10);
+      value /= 10;
+    } while (value != 0);
+    if ((len + count + 1U) >= sizeof(frame)) { return (uint8_t)AT8236_ERR_PARAM; }
+    while (count != 0U)
+    {
+      frame[len++] = digits[--count];
+    }
+    frame[len++] = (i + 1U < AT8236_MOTOR_NUM) ? ',' : '#';
+  }
+  frame[len] = '\0';
+  return AT8236_Submit(dev, frame, len);
 }
 
 /**
@@ -616,7 +677,7 @@ uint8_t AT8236_ConfigWheelDiameter(AT8236_Object *dev, float diameter_mm)
     return (uint8_t)AT8236_ERR_RANGE;
   }
 
-  ret = AT8236_Send(dev, "$wdiameter:%.3f#", (double)diameter_mm);
+  ret = AT8236_Send(dev, "$wdiameter:%u#", (unsigned)(diameter_mm + 0.5f));
   if (ret == (uint8_t)AT8236_OK)
   {
     dev->cfg.wheel_diameter_mm = diameter_mm;
@@ -687,6 +748,7 @@ uint8_t AT8236_ConfigPID(AT8236_Object *dev, float kp, float ki, float kd)
 uint8_t AT8236_SetUpload(AT8236_Object *dev, uint8_t encoder_total,
                          uint8_t encoder_delta, uint8_t speed)
 {
+  char frame[] = "$upload:0,0,0#";
   uint8_t ret;
 
   if (dev == NULL)
@@ -698,9 +760,11 @@ uint8_t AT8236_SetUpload(AT8236_Object *dev, uint8_t encoder_total,
   encoder_delta = (encoder_delta != 0U) ? 1U : 0U;
   speed         = (speed != 0U) ? 1U : 0U;
 
-  ret = AT8236_Send(dev, "$upload:%u,%u,%u#",
-                    (unsigned)encoder_total, (unsigned)encoder_delta,
-                    (unsigned)speed);
+  /* 恢复上报时调用方可在短临界区内让停车请求优先, 此处也不做 printf。 */
+  frame[8]  = (char)('0' + encoder_total);
+  frame[10] = (char)('0' + encoder_delta);
+  frame[12] = (char)('0' + speed);
+  ret = AT8236_Submit(dev, frame, (uint16_t)(sizeof(frame) - 1U));
   if (ret == (uint8_t)AT8236_OK)
   {
     dev->upload_total = encoder_total;
@@ -775,8 +839,7 @@ uint8_t AT8236_SetSpeedArray(AT8236_Object *dev, const int16_t speed[AT8236_MOTO
     cmd[i] = AT8236_ClampCmd(dev, speed[i], (int16_t)AT8236_SPEED_LIMIT);
   }
 
-  ret = AT8236_Send(dev, "$spd:%d,%d,%d,%d#",
-                    (int)cmd[0], (int)cmd[1], (int)cmd[2], (int)cmd[3]);
+  ret = AT8236_SendMotion(dev, "$spd:", cmd);
   if (ret == (uint8_t)AT8236_OK)
   {
     dev->command_active = ((cmd[0] != 0) || (cmd[1] != 0) ||
@@ -817,8 +880,7 @@ uint8_t AT8236_SetPwmArray(AT8236_Object *dev, const int16_t pwm[AT8236_MOTOR_NU
     cmd[i] = AT8236_ClampCmd(dev, pwm[i], (int16_t)AT8236_PWM_LIMIT);
   }
 
-  ret = AT8236_Send(dev, "$pwm:%d,%d,%d,%d#",
-                    (int)cmd[0], (int)cmd[1], (int)cmd[2], (int)cmd[3]);
+  ret = AT8236_SendMotion(dev, "$pwm:", cmd);
   if (ret == (uint8_t)AT8236_OK)
   {
     dev->command_active = ((cmd[0] != 0) || (cmd[1] != 0) ||

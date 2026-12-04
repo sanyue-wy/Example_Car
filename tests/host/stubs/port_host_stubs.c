@@ -35,6 +35,10 @@ float  g_stub_lift_speed  = -1.0f;
  *============================================================================*/
 uint32_t g_stub_tick = 1000u;
 uint32_t HAL_GetTick(void) { return g_stub_tick; }
+uint32_t g_stub_primask = 0u;
+uint32_t __get_PRIMASK(void) { return g_stub_primask; }
+void __disable_irq(void) { g_stub_primask = 1u; }
+void __set_PRIMASK(uint32_t value) { g_stub_primask = value; }
 
 /* 协议帧捕获: 供 test_port_example_car.c 的"真实核心 + 完整 COBS/CRC 帧"用例
  * 回读核心发出的应答/事件帧. 普通桩测试不读取, 无副作用. */
@@ -63,12 +67,18 @@ int g_stub_at8236_stop_calls = 0;
 int32_t g_stub_encoder_total = 0;
 int32_t g_stub_encoder_wheel_totals[AT8236_MOTOR_NUM] = {0, 0, 0, 0};
 int g_stub_encoder_wheel_mode = 0;
-struct AT8236_Object { int dummy; };
 static struct AT8236_Object s_board;
+Chassis_Object g_stub_chassis;
 UART_PortObject uart1_port;
+uint8_t g_stub_uart_busy = 0u;
+uint8_t g_stub_board_online = 1u;
+uint32_t g_stub_board_last_rx_ms = 1000u;
+uint8_t UART_Port_TxBusy(UART_PortObject *port) { (void)port; return g_stub_uart_busy; }
+uint8_t AT8236_IsOnline(const AT8236_Object *dev, uint32_t now, uint32_t timeout)
+{ (void)dev; return g_stub_board_online && (uint32_t)(now - g_stub_board_last_rx_ms) <= timeout; }
 
 struct AT8236_Object *App_GetBoard(void) { return &s_board; }
-const Chassis_Object *App_GetChassis(void) { return 0; }
+const Chassis_Object *App_GetChassis(void) { return &g_stub_chassis; }
 
 static float stub_max_abs(const int16_t *arr)
 {
@@ -98,8 +108,18 @@ uint8_t AT8236_Stop(struct AT8236_Object *dev)
 float   g_stub_chassis_kp = -1.0f;
 uint8_t AT8236_ConfigPID(struct AT8236_Object *dev, float kp, float ki, float kd)
 { (void)dev; (void)ki; (void)kd; g_stub_chassis_kp = kp; return 0u; }
+int g_stub_upload_calls = 0;
+uint8_t g_stub_upload_result = 0u;
+uint8_t g_stub_upload_args[3];
 uint8_t AT8236_SetUpload(struct AT8236_Object *dev, uint8_t a, uint8_t b, uint8_t c)
-{ (void)dev; (void)a; (void)b; (void)c; return 0u; }
+{
+    (void)dev;
+    g_stub_upload_calls++;
+    g_stub_upload_args[0] = a;
+    g_stub_upload_args[1] = b;
+    g_stub_upload_args[2] = c;
+    return g_stub_upload_result;
+}
 int32_t AT8236_GetEncoderTotal(const struct AT8236_Object *dev, uint8_t index)
 {
     (void)dev;

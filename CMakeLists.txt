@@ -153,6 +153,11 @@ endif()
 if(BTDBG_BOARD_RESET)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BTDBG_BOARD_RESET=1)
 endif()
+# 一次性板参数写入: 默认 0; 仅显式 -DBTDBG_BOARD_PROVISION=1 才写 Flash。
+set(BTDBG_BOARD_PROVISION "0" CACHE STRING "One-time AT8236 board provisioning (0 or 1)")
+if(BTDBG_BOARD_PROVISION STREQUAL "1")
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BTDBG_BOARD_PROVISION=1)
+endif()
 
 # 把 warning 当作可读信息打印, 但先不 -Werror(第三方 HAL 会产生告警)
 target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE

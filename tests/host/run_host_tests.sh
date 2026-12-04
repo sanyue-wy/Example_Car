@@ -36,3 +36,24 @@ gcc -Wall -Wextra -Werror -std=c99 \
 
 "$OUT_PROTO"
 echo "host protocol tests OK"
+
+# 真实驱动 + UART + HOLD 状态机; 只桩 HAL 边界, 包装 vsnprintf 检查运行帧不格式化。
+OUT_DRIVER="$(mktemp -d)/t_at8236"
+gcc -Wall -Wextra -Werror -std=c11 \
+    -I tests/host/stubs/driver -I User/Device/AT8236_driver \
+    -I User/Middleware/Driver/UART -I User/Module/Chassis -I User/APP \
+    User/Device/AT8236_driver/at8236.c \
+    User/Middleware/Driver/UART/drv_uart.c \
+    User/Module/Chassis/chassis.c User/Module/Chassis/chassis_motion.c \
+    tests/host/test_at8236.c -Wl,--wrap=vsnprintf -lm -o "$OUT_DRIVER"
+"$OUT_DRIVER"
+echo "host real driver tests OK"
+
+# 保留协议核心的全部既有 v1.2/v1.3 金样与行为回归。
+OUT_GOLDEN="$(mktemp -d)/t_core_golden"
+gcc -Wall -Wextra -Werror -std=c99 -I User/Tool/btdbg_core \
+    User/Tool/btdbg_core/btdbg_core.c \
+    User/Tool/btdbg_core/btdbg_cobs.c \
+    User/Tool/btdbg_core/btdbg_crc16.c \
+    tests/host/test_btdbg_core_golden.c -o "$OUT_GOLDEN"
+"$OUT_GOLDEN" tests/host/fixtures_v12/v12_golden.json

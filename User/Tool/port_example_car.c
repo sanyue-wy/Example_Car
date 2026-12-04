@@ -98,31 +98,14 @@ static void port_hw_stop(void)
     s_motion_is_chassis = 0u;
     s_motion_is_cmotion = 0u;
 
-    /* 【安全兜底】上面几条都只是置标志, 真正发帧要等 Chassis_Task 的下一拍.
-     * 这里直接补一帧停机到驱动板, 不依赖任何状态机 —— 停车路径不允许有单点. */
-    {
-        AT8236_Object *board = App_GetBoard();
-
-        if (board != NULL)
-        {
-            (void)AT8236_Stop(board);
-        }
-    }
+    /* hold_pending 由 5ms Chassis_Task 独占发送, BUSY 时保留到下一拍重试。 */
 }
 
 #if (DEBUG_VISION_ENABLE == 1)
 /* 普通动作超时停车: 停止各运动模块, 但不锁存全车急停故障. */
 static void port_soft_stop(void)
 {
-    ChassisMotion_Stop();
-    {
-        AT8236_Object *board = App_GetBoard();
-
-        if (board != NULL)
-        {
-            (void)AT8236_Stop(board);
-        }
-    }
+    ChassisMotion_Hold();          /* 无斜坡, 可靠排入下一拍零速; 不锁存急停 */
     Lift_Stop();
     s_single_wheel_active = 0u;
     s_motion_active = 0u;
@@ -249,8 +232,8 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
 
         switch (mode)
         {
-        case 0u:   /* 停 */
-            (void)AT8236_Stop(board);
+        case 0u:   /* 停: 同样走 pending, 不把 BUSY 当作已停车 */
+            ChassisMotion_Hold();
             s_single_wheel_active = 0u;      /* 退出单轮模式, 底盘节拍恢复 */
             s_motion_active = 0u;
             s_motion_is_chassis = 0u;
@@ -543,7 +526,44 @@ static void port_apply_lift_gains(void)
 
 /* 底盘四轮速度环在 AT8236 驱动板内部. 下发 $mpid 会让板子重启一次并清掉上报开关,
  * 所以这里只置一个"稍后补发上报开关"的标记, 由主循环延时补发. */
-static uint32_t s_reupload_at_ms = 0u;      /* 0 = 无需补发 */
+static uint32_t s_reupload_at_ms = 0u;      /* PID 重启补发 deadline, 允许回绕为 0 */
+static uint8_t s_reupload_pending = 0u;
+static uint32_t s_last_upload_ms = 0u;      /* 离线恢复提交之间至少 2s */
+
+static void port_retry_upload(uint32_t now)
+{
+    AT8236_Object *board = App_GetBoard();
+    const Chassis_Object *ch = App_GetChassis();
+    uint32_t primask;
+
+    if (board == NULL) { return; }
+    if (s_reupload_pending != 0u)
+    {
+        /* 普通离线恢复也不能抢在 PID 重启窗口结束前提交。 */
+        if ((int32_t)(now - s_reupload_at_ms) < 0) { return; }
+    }
+    else if ((uint32_t)(now - s_last_upload_ms) < 2000u ||
+             AT8236_IsOnline(board, now, 2000u) != 0u)
+    {
+        return;
+    }
+
+    /* 最后一次检查与提交放在同一短临界区, 不抢 pending STOP 或运行中的动作。
+     * SetUpload 是定长手工帧, Submit 只拷贝 + 启动 IT, 不在此格式化/等待。 */
+    primask = __get_PRIMASK();
+    __disable_irq();
+    if (!s_motion_active && !s_single_wheel_active &&
+        (ch == NULL || (ch->hold_pending == 0u && ch->coast_pending == 0u)) &&
+        UART_Port_TxBusy(&board->uart) == 0u)
+    {
+        if (AT8236_SetUpload(board, 1u, 0u, 1u) == 0u)
+        {
+            s_reupload_pending = 0u; /* BUSY/失败时留待下轮, 不丢 PID 重启恢复请求。 */
+            s_last_upload_ms = now;
+        }
+    }
+    __set_PRIMASK(primask);
+}
 
 /* 底盘执行器默认是"禁用 + 强制 HOLD"的(App_InitDrivers 里关掉, 等启动键).
  * btdbg 通道没有启动键, 所以收到**显式运动指令**时解除急停锁存并整组使能;
@@ -570,6 +590,7 @@ static void port_apply_chassis_gains(void)
                          g_ec_chassis_spd_ki, g_ec_chassis_spd_kd) == 0u)
     {
         s_reupload_at_ms = HAL_GetTick() + 600u;   /* 等板子重启完 */
+        s_reupload_pending = 1u;
     }
 }
 
@@ -642,6 +663,9 @@ void PortExampleCar_Init(void)
      * 电气铁律: USART1 同一时刻只能接 "有线 USB-TTL" 或 "蓝牙模块" 之一. */
     uart1_port.on_rx = PortExampleCar_RxBytes;
 
+    s_reupload_at_ms = 0u;
+    s_reupload_pending = 0u;
+    s_last_upload_ms = HAL_GetTick();
     s_core_inited = 1u;
 }
 
@@ -718,20 +742,9 @@ void PortExampleCar_Run(uint32_t now)
 #endif
     }
 
-    /* 改过底盘 PID 后驱动板会重启并清掉上报开关, 这里延时补发一次 */
-    if (s_reupload_at_ms != 0u && ((int32_t)(now - s_reupload_at_ms) >= 0))
-    {
-        AT8236_Object *board = App_GetBoard();
-
-        s_reupload_at_ms = 0u;
-        if (board != NULL)
-        {
-            (void)AT8236_SetUpload(board, 1u, 0u, 1u);   /* 累计编码器 + 速度 */
-        }
-    }
-
     PortExampleCar_TelemetryTick(now);
-    port_fb_guard(now);
+    port_fb_guard(now);           /* 先处理故障/停车请求, 上报恢复不能抢 STOP。 */
+    port_retry_upload(now);       /* PID 重启补发 + 离线 >2s 的节流恢复, 从不 flash_reset。 */
 }
 
 #else  /* DEBUG_VISION_ENABLE == 0: 核心接入整体编译为空 */

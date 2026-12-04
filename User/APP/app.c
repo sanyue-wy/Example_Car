@@ -38,6 +38,10 @@
 #define APP_TICK_MS            5U       /* 控制周期 */
 #define APP_TICK_DIV           5U       /* TIM4 1ms -> 5ms */
 
+#ifndef BTDBG_BOARD_PROVISION
+#define BTDBG_BOARD_PROVISION  0        /* 正常启动不写驱动板 Flash 参数 */
+#endif
+
 /* 比赛程序最多包含的段数(COLLECT/TRAVEL/PLACE_Lx/RETREAT 共 4 段, 留余量) */
 #define AppScriptProgramSlots   (8U)
 
@@ -608,6 +612,39 @@ static void App_DoFaultFinish(void)
  * 对外接口
  *============================================================================*/
 
+#if (BTDBG_BOARD_PROVISION == 1)
+/* 只用于显式的一次性配置镜像; 有界等待, UART 异常不能卡死初始化。 */
+static uint8_t App_BoardWaitTxIdle(void)
+{
+    uint32_t start = HAL_GetTick();
+
+    while (UART_Port_TxBusy(&s_board.uart) != 0U)
+    {
+        if ((HAL_GetTick() - start) >= 100U) { return 0U; }
+        HAL_Delay(1U);
+    }
+    return 1U;
+}
+
+static uint8_t App_ProvisionBoard(const AT8236_Config_t *cfg)
+{
+    /* 板子可能比 MCU 晚启动; 仅配置镜像额外留出 boot 窗口。 */
+    HAL_Delay(600U);
+    /* 每项仅提交一次, 相邻 Flash 写间隔 >=100ms; mphase 是减速比, 不是方向。 */
+    if (!App_BoardWaitTxIdle() || AT8236_ConfigMotorType(&s_board, cfg->motor_type) != 0U) { return 0U; }
+    HAL_Delay(100U);
+    if (!App_BoardWaitTxIdle() || AT8236_ConfigEncoderLines(&s_board, cfg->encoder_lines) != 0U) { return 0U; }
+    HAL_Delay(100U);
+    if (!App_BoardWaitTxIdle() || AT8236_ConfigGearRatio(&s_board, cfg->gear_ratio) != 0U) { return 0U; }
+    HAL_Delay(100U);
+    if (!App_BoardWaitTxIdle() || AT8236_ConfigWheelDiameter(&s_board, cfg->wheel_diameter_mm) != 0U) { return 0U; }
+    HAL_Delay(100U);
+    if (!App_BoardWaitTxIdle() || AT8236_ConfigDeadzone(&s_board, cfg->deadzone) != 0U) { return 0U; }
+    HAL_Delay(100U);
+    return 1U;  /* 仅表示 UART 已接受, 仍需 Type-C read_flash 核对板内持久化值。 */
+}
+#endif
+
 /**
   * @brief  只做"驱动层 + 执行器"初始化, 不进入比赛状态机
   * @note   台架调试(debug_init)也调用它, 保证联调与比赛共用同一套硬件初始化
@@ -648,6 +685,12 @@ void App_InitDrivers(void)
         }
         HAL_Delay(800U);
 #endif
+#if (BTDBG_BOARD_PROVISION == 1)
+        if (App_ProvisionBoard(&board_cfg) == 0U)
+        {
+            App_Log("[app] board provision incomplete (UART busy/error)\r\n");
+        }
+#endif
         Chassis_DefaultConfig(&ch_cfg);
         ch_cfg.track_width_mm     = TRACK_WIDTH_MM;
         ch_cfg.wheel_diameter_mm  = WHEEL_DIAMETER_MM;
@@ -673,49 +716,35 @@ void App_InitDrivers(void)
                  堵转检测看到"有指令无反馈" -> 误判 FAULT。
                不开 delta($MTEP): 115200 上三类全开占用过高, 累计值已够用。
 
-               【必须带重试】上一行 Chassis_Init() 刚下发过 $spd:0,0,0,0#,
-               UART 是非阻塞发送, 帧还没发完时再发 $upload 会被 AT8236_Send
-               判 BUSY 直接丢掉, 而全工程没有第二处补发 —— 结果就是上报
-               永久关闭、$MAll/$MSPD 一帧都收不到、四个轮编码器恒为 0。
-               另外驱动板上电比 MCU 慢, 太早发的指令也可能没人收。
-               所以这里"发 -> 等上报帧真的出现"重试 3 轮, 而不是只发一次。 */
-            for (uint8_t attempt = 0U; attempt < 3U; attempt++)
+               【必须带重试】Chassis_Init 刚下发零速, 而板子 boot 也可能超过 500ms。
+               800ms 有界窗口内每 100ms 尝试一次; UART BUSY 时等空闲再试。
+               Task_IT 已启动, 等待时保留中断并让出 1ms, 不在关中断区内等待。
+               正常启动只恢复上报, 不写 mtype/mline/mphase/wdiameter/deadzone。 */
             {
-                uint32_t f0;
-                uint32_t t0;
-                uint8_t  up_ok = 0U;
+                uint32_t start = HAL_GetTick();
+                uint32_t next_try = start;
+                uint32_t f0 = s_board.stats.total_frames + s_board.stats.speed_frames;
 
-                /* 【2026-12-02 回退】曾在此下发 $wdiameter / $mline 以修正速度换算,
-                 * 但实机表现为"车完全不动 + 300ms 后 FB_GUARD 判 0x10":
-                 * $MAll 帧仍在到达(total_frames 增长)但计数不变 -> 轮子没转,
-                 * 说明这两个配置指令把驱动板置成了不执行 $spd 的状态(或需重启才生效).
-                 * 先回退, 待用驱动板手册确认 $mline 的量纲后再启用.
-                 *   (void)AT8236_ConfigWheelDiameter(&s_board, WHEEL_DIAMETER_MM);
-                 *   (void)AT8236_ConfigEncoderLines(&s_board, AT8236_ENCODER_LINES);
-                 */
-
-                if (AT8236_SetUpload(&s_board, 1U, 0U, 1U) != 0U)
+                while ((HAL_GetTick() - start) < 800U)
                 {
-                    HAL_Delay(2U);   /* 等上一帧 $spd:0 发完再重试 */
-                    continue;
-                }
+                    uint32_t now = HAL_GetTick();
 
-                /* 40ms 内出现任意 $MAll/$MSPD 帧即认为上报已开 */
-                f0 = s_board.stats.total_frames + s_board.stats.speed_frames;
-                t0 = HAL_GetTick();
-                while ((HAL_GetTick() - t0) < 40U)
-                {
-                    if ((s_board.stats.total_frames + s_board.stats.speed_frames) > f0)
+                    if ((s_board.stats.total_frames + s_board.stats.speed_frames) != f0)
                     {
-                        up_ok = 1U;
-                        break;
+                        break;  /* 实际反馈已出现, 不再补发。 */
                     }
+                    if (((int32_t)(now - next_try) >= 0) &&
+                        (s_chassis.hold_pending == 0U) &&
+                        (s_chassis.coast_pending == 0U) &&
+                        (UART_Port_TxBusy(&s_board.uart) == 0U))
+                    {
+                        if (AT8236_SetUpload(&s_board, 1U, 0U, 1U) == 0U)
+                        {
+                            next_try = now + 100U;
+                        }
+                    }
+                    HAL_Delay(1U);
                 }
-                if (up_ok != 0U)
-                {
-                    break;
-                }
-                HAL_Delay(20U);      /* 驱动板可能还没起来, 隔开再补发 */
             }
         }
     }

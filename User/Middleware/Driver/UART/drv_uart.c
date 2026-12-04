@@ -376,6 +376,7 @@ uint8_t UART_Port_Init(UART_PortObject *port, UART_HandleTypeDef *huart, const c
 uint8_t UART_Port_Send(UART_PortObject *port, uint8_t *data, uint16_t length)
 {
   HAL_StatusTypeDef status;
+  uint32_t primask;
 
   if (port == NULL || port->huart == NULL || data == NULL || length == 0U)
   {
@@ -394,8 +395,19 @@ uint8_t UART_Port_Send(UART_PortObject *port, uint8_t *data, uint16_t length)
     return 0;
   }
 
-  /* 其余端口(本工程实际未用): 仅中断发送, 发送侧严禁 DMA; 缓冲须在发完前有效 */
-  status = HAL_UART_Transmit_IT(port->huart, data, length);
+  /* 其余端口(USART2 驱动板): 检查与启动不可被另一发送者打断。
+     缓冲须在 TC 完成前有效; 调用者负责保护自己的共享发送缓冲。 */
+  primask = __get_PRIMASK();
+  __disable_irq();
+  if (port->huart->gState != HAL_UART_STATE_READY)
+  {
+    status = HAL_BUSY;
+  }
+  else
+  {
+    status = HAL_UART_Transmit_IT(port->huart, data, length);
+  }
+  __set_PRIMASK(primask);
 
   if (status != HAL_OK)
   {
@@ -420,7 +432,11 @@ uint8_t UART_Port_TxBusy(UART_PortObject *port)
   {
     return 0;
   }
-  return (port->huart->gState == HAL_UART_STATE_BUSY_TX) ? 1U : 0U;
+  if (port == &uart1_port)
+  {
+    return (port->huart->gState == HAL_UART_STATE_BUSY_TX) ? 1U : 0U;
+  }
+  return (port->huart->gState != HAL_UART_STATE_READY) ? 1U : 0U;
 }
 
 /**

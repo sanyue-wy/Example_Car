@@ -347,6 +347,30 @@ cmake --preset Release && cmake --build --preset Release
 烧写后上电应看到 PC13 **慢闪 1 Hz**（READY）。若**快闪 5 Hz**，说明进了 FAULT，
 先用 Debug 版看串口日志里的 `[app] FAULT code=` / `HARDWARE MISSING`。
 
+### 8.2 AT8236 一次性板参数配置（默认关闭）
+
+`BTDBG_BOARD_PROVISION` 默认 **0**，只有显式 `-DBTDBG_BOARD_PROVISION=1` 的镜像才写板参数。
+它额外等待 600ms boot 窗口，按 `mtype → mline → mphase → wdiameter → deadzone`
+各提交一次，逐项等 UART 空闲（最多 100ms）且写后延时 100ms；任一提交失败即停止后续配置。
+取值来自现有 `board_cfg`：当前为 **2 / 11 / 103 / 60 / 1600**；
+`mphase` 是**减速比**，不是电机方向/相序。轮径用四舍五入的正整数帧 `$wdiameter:60#`。
+正常镜像不会新增这些 Flash 写入，原有显式 `BTDBG_BOARD_RESET` 入口保持独立，禁止自动恢复出厂。
+
+```bash
+# 仅生成一次性配置镜像；不要作为日常/比赛固件长期保留
+cmake --preset Debug -B build/BoardProvision -DBTDBG_BOARD_PROVISION=1 -DBTDBG_BOARD_RESET=0
+cmake --build build/BoardProvision
+# 使用后务必重新构建 PROVISION=0 / RESET=0 的正常镜像
+cmake --preset Debug -B build/Debug -DBTDBG_BOARD_PROVISION=0 -DBTDBG_BOARD_RESET=0
+cmake --build build/Debug
+```
+
+后续**独立安全台架验收**时，先架空车轮、断开电机动力并防止升降坠落，确认急停有效；
+由操作员通过驱动板 **Type-C `read_flash`** 核对上述持久化参数，再换回普通镜像。
+UART 接受提交不代表驱动板已应答或写 Flash 成功，不能仅凭主控缓存宣告配置完成。
+本次仅本地 host/固件编译验证，**未连接实车、未执行上述写板或 Type-C 操作**。
+链接器最小栈预留为 `0x800`（2048 B），只提供链接期空间检查，未测运行时栈高水位。
+
 ---
 
 ## 9. 与任务书的差异（逐条说明，均已按实际硬件调整）
@@ -390,7 +414,10 @@ cmake --preset Release && cmake --build --preset Release
    若需在线调，需要在 `chassis_motion` 增加 setter。
 10. **`WHEEL_DIA` / `ENC_CPR` 热更新**：目前只接受 IDLE 写入，下次上电生效。
 11. **AT8236 驱动板的 `$upload` 上报**：`App_InitDrivers()` 现在会主动下发
-    `$upload:1,0,1#`（累计编码器 + 速度，不开 delta）。
+    `$upload:1,0,1#`（累计编码器 + 速度，不开 delta），在最多 800ms 的初始化窗口中重试，
+    实际收到 `$MAll/$MSPD` 后提前结束。DebugVision 主循环在离线超过 2s 时受控补发，
+    成功提交间隔至少 2s，且避让动作、pending 停车和 UART BUSY；PID 重启的 600ms 补发
+    请求只在提交成功后清除。恢复路径不下发 `flash_reset`。
     **如果实车出现"直行动作永远走不完"或一启动就报堵转 FAULT**：
     先确认驱动板波特率/接线，再确认板子固件是否接受这条指令
     （串口应回 `uploadOK`）。不开上报时 `Chassis` 的反馈恒为 0，
@@ -424,7 +451,11 @@ cmake --preset Release && cmake --build --preset Release
 - `CHASSIS_MODE_HOLD` 期间按 `command_period_ms`（50 ms）**周期重发 `$spd:0`**，
   驱动板丢一帧也会在 50 ms 内被纠正。
 - `STOPPING` 降速到 0 后不再当场发送，改为置 `hold_pending` 走同一通道。
-- 初始化期（`Chassis_Init` 里的那次 hold）仍是直接发送 —— 那时中断节拍还没起来，无竞争。
+- 初始化期（`Chassis_Init` 里的那次 hold）仍直接发送；`Task_IT_Init` 此时已启动，
+  但 `s_chassis_ok` 只在底盘初始化完成后置 1。随后 upload 的有界重试需避让 UART BUSY。
+- 端口普通超时、显式急停、单轮 mode=0 均走 `ChassisMotion_Hold`，不在主循环补发直接 Stop；
+  普通超时仍不锁存急停。所有 AT8236 帧先在私有小缓冲生成，经短 PRIMASK 临界区提交，
+  不覆盖在途 IT 缓冲；运行帧（含 Stop/Coast）及 upload 不调用 printf。
 
 **验证**：`motor_open_debug` 运行中，主循环每 37 ms 调一次
 `DC_Motor_EmergencyStopAll()` → `DC_Motor_ClearFaults()` → `DC_Motor_Enable(FL,true)`，
