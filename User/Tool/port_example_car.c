@@ -620,6 +620,13 @@ static void port_garbage_guard(void)
         s_garbage_stop = 1u;   /* 锁存: 重发/恢复路径不得把目标再发出去 */
         port_soft_stop();
         BtDbg_NotifyMotionDone();
+        /* IDLE + 0x07 = "通信/链路保护停车", 按契约不锁存, 上位机不弹复位条。
+           每次触发都推一帧, 不是只在第一次推。装错成 FAULT 会要求 ESTOP_RESET,
+           与这里"由下一条合法动作指令自行解除"的语义打架。 */
+        if (s_core_inited)
+        {
+            BtDbg_SetState(BTDBG_ST_IDLE, BTDBG_R_WDG_TIMEOUT);
+        }
     }
 }
 
