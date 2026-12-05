@@ -606,10 +606,12 @@ void PortExampleCar_TelemetryTick(uint32_t now)
 }
 
 /* ---- 运动中收到无法解析的帧 -> 立即停车 ----
- * 台架镜像里"任何串口字节即停车"的兜底在 BLE 下不能照搬: 0x31/0x32/0x34
- * 本身就是字节流, 逐字节停车会把自己的控制指令也打断。因此这里用"协议层
- * 解析失败计数增加"作为判据: 杂散终端输入会让 COBS 流错位并计入 rx_errors,
- * 未知命令计入 unknown_cmds, 两者都说明有非预期发送端在往这条链路写。 */
+ * 台架镜像"任何串口字节即停车"在 BLE 下不能照搬: 0x31/0x32/0x34 本身就是
+ * 字节流, 逐字节停车会把自己的控制指令也打断。判据只用 rx_errors。
+ *
+ * 【不要用 unknown_cmds】它统计的是"帧完整但命令号不认识", 属于合法通信:
+ * 上位机界面会周期性发一些本设备未实现的命令, 一旦计入就会把正常动作打断。
+ * 实测: 0x34 ACK 后 0.6s 就冒出一条 0x07, 远小于 1500ms 看门狗, 就是它导致的。 */
 static void port_garbage_guard(void)
 {
     static uint32_t s_last_bad;
@@ -617,7 +619,7 @@ static void port_garbage_guard(void)
     uint32_t bad;
 
     if (st == NULL) { return; }
-    bad = st->rx_errors + st->unknown_cmds;
+    bad = st->rx_errors;
     if (bad == s_last_bad) { return; }
 
     s_last_bad = bad;
