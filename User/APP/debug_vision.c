@@ -42,6 +42,9 @@
 /* 移植层提供的弱遥测钩子 (本文件给出强实现) */
 void PortExampleCar_TelemetryTick(uint32_t now);
 
+/* 0x13: 四轮原始计数 + 实测速度。上限 BTDBG_MAX_TELEM_VALS(13) 内, 8 个字段。 */
+#define BTDBG_CH_WHEELS   0x13
+
 /*==============================================================================
  * 控制环 -> 遥测 的快照(volatile, 只写不读, 主循环读)
  *============================================================================*/
@@ -235,6 +238,27 @@ void PortExampleCar_TelemetryTick(uint32_t now)
         v[2] = s_snap.lift_pos_mm;
         v[3] = s_snap.lift_tgt_mm;
         BtDbg_SendTelemetry(BTDBG_CH_SERVO, v, 4u);
+    }
+
+    /* 0x13 四轮原始计数与实测速度, 轮 0..3 交错:
+     *   [w0_cnt, w0_v, w1_cnt, w1_v, w2_cnt, w2_v, w3_cnt, w3_v]
+     * 计数按 2^24 取模: f32 只能精确表示 24 位整数, 不截断会在大计数后跳变
+     * (上位机按 wrap_mod=16777216 还原)。底盘动作期间 0x11 不发, 这里补上轮速。 */
+    if (BtDbg_TelemetryDue(BTDBG_CH_WHEELS))
+    {
+        static const uint8_t wheel_map[CHASSIS_MOTOR_NUM] = CHASSIS_WHEEL_MAP;
+        float v[8];
+        struct AT8236_Object *bd = App_GetBoard();
+
+        for (uint8_t i = 0u; i < CHASSIS_MOTOR_NUM; i++)
+        {
+            uint8_t phys = wheel_map[i];
+
+            v[2u * i] = (bd != NULL) ?
+                (float)((uint32_t)AT8236_GetEncoderTotal(bd, phys) & 0x00FFFFFFu) : 0.0f;
+            v[(2u * i) + 1u] = (bd != NULL) ? AT8236_GetSpeedMmps(bd, phys) : 0.0f;
+        }
+        BtDbg_SendTelemetry(BTDBG_CH_WHEELS, v, 8u);
     }
 }
 
