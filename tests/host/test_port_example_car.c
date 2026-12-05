@@ -482,6 +482,25 @@ int main(void)
     reset_estop(cfg);
     assert(!DC_Motor_IsEmergencyStopped());
 
+    /* --- 2f. 运动中急停: 立即停, 且解除锁存前拒绝一切新动作 --- */
+    g_stub_tick = 9000u;
+    g_stub_motion_state = CMOTION_RUN;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 500u) == BTDBG_OK);
+    g_stub_hold_calls = 0;
+    assert(app->on_estop() == BTDBG_OK);              /* 0x31 在运动中触发 */
+    assert(g_stub_hold_calls > 0);                    /* 必须真的下发停车 */
+    assert(DC_Motor_IsEmergencyStopped());
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 500u) == BTDBG_E_STATE);
+    assert(app->on_motor_ctrl(0u, 1u, 50.0f, 100u) == BTDBG_E_STATE);
+    /* 停车指令本身任何时候都必须允许尝试 */
+    assert(app->on_chassis_move(0u, 0.0f, 0.0f, 0u) == BTDBG_OK);
+    assert(app->on_motor_ctrl(0u, 0u, 0.0f, 0u) == BTDBG_OK);
+    /* 只有显式 ESTOP_RESET 才恢复 */
+    reset_estop(cfg);
+    assert(!DC_Motor_IsEmergencyStopped());
+    g_stub_motion_state = CMOTION_IDLE;
+    assert(app->on_chassis_move(1u, 100.0f, 50.0f, 500u) == BTDBG_OK);
+
     /* --- 3a. 底盘正常 DONE 后静止超过 800ms 不应触发 NO_FB --- */
     g_stub_tick = 1000u;
     g_stub_encoder_total = 0;
