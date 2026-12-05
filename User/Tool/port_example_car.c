@@ -155,7 +155,9 @@ static void port_soft_stop(void)
 
 /* 声明能力位 (bit3..6); bit0..2 由核心按回调非 NULL 自动推导.
  * CAP_CHASSIS_DIFF(0x08) | CAP_LIFT_AXIS(0x40) -> 与回调一起得 caps=0x4F (无陀螺仪). */
-#define PORT_CAPS_MASK            0x48u
+/* ESTOP(0x01) | MOTOR_CTRL(0x02) | SERVO_CTRL(0x04) | CHASSIS_DIFF(0x08) | LIFT(0x40)
+ * 上位机按 HELLO caps 失败关闭: 少报任何一位, 对应动作指令会被直接拒发. */
+#define PORT_CAPS_MASK            0x4Fu
 
 /* 越界/限幅常量 */
 #define PORT_WHEEL_SPEED_MAX_MMS  1000.0f   /* 单轮速度上限 mm/s (驱动板 ±1000) */
@@ -499,9 +501,119 @@ void PortExampleCar_RxBytes(struct UART_PortObject *port, uint8_t *data, uint16_
 #if defined(__GNUC__)
 __attribute__((weak))
 #endif
+/*
+ * 遥测通道(与上位机 telemetry 表一致, 负载顺序不得改动):
+ *   0x10 rate/2 : odom_x, odom_y, yaw_deg, measured_v, total_frames, cmd_busy, tx_drops
+ *   0x11 rate   : motor_id, target, measured, output_pct, encoder_count  (仅 0x32 激活时)
+ *   0x12 10Hz   : servo_cur, servo_tgt, lift_pos, lift_tgt
+ *   0x13 rate   : 四轮 raw total 与速度交错 (上位机用 0x41 的 ch=0x13 收)
+ * 三个计数器都按 &0xFFFFFF 截断: float 只能精确表示 24 位整数, 不截断会在
+ * 长时间运行后出现跳变。
+ */
 void PortExampleCar_TelemetryTick(uint32_t now)
 {
+#if defined(PORT_HOST_TEST)
+    /* 宿主 shim 只提供协议钩子所需的最小声明, 没有 Chassis_Odometry_t /
+       AT8236_GetSpeedMmps 等业务接口。遥测组帧属于胶水代码, 这里保持空实现,
+       协议本身的正确性由 golden frames 与端口用例覆盖。 */
     (void)now;
+#else
+    static uint8_t  s_half;
+    static uint32_t s_12_ms;
+    const Chassis_Object  *ch = App_GetChassis();
+    struct AT8236_Object  *bd = App_GetBoard();
+    float v[8];
+
+    /* ---- 0x10 整车状态, 频率减半 ---- */
+    if (BtDbg_TelemetryDue(0x10u))
+    {
+        s_half ^= 1u;
+        if (s_half == 0u)
+        {
+            Chassis_Odometry_t odom = {0};
+            const btdbg_stats_t *st = BtDbg_GetStats();
+
+            if (ch != NULL) { Chassis_GetOdometry(ch, &odom); }
+            v[0] = odom.x_mm;
+            v[1] = odom.y_mm;
+            v[2] = odom.yaw_deg;
+            v[3] = Chassis_GetLinearMmps(ch);
+            v[4] = (bd != NULL) ? (float)(bd->stats.total_frames & 0xFFFFFFu) : 0.0f;
+            v[5] = (bd != NULL) ? (float)(bd->stats.tx_busy & 0xFFFFFFu) : 0.0f;
+            v[6] = (st != NULL) ? (float)(st->tx_drops & 0xFFFFFFu) : 0.0f;
+            BtDbg_SendTelemetry(0x10u, v, 7u);
+        }
+    }
+
+    /* ---- 0x11 单电机波形: 只有 0x32 处于激活模式时才发 ---- */
+    if ((s_last_motor_id <= 3u) && (s_last_motor_mode != 0u) &&
+        BtDbg_TelemetryDue(0x11u))
+    {
+        uint8_t phys = s_wheel_map[s_last_motor_id];
+        float measured = (bd != NULL) ? AT8236_GetSpeedMmps(bd, phys) : 0.0f;
+
+        v[0] = (float)s_last_motor_id;
+        v[1] = s_last_motor_target;
+        v[2] = measured;
+        /* output_pct: 开环模式给占空比千分比换算的百分数, 闭环模式没有直接量, 给 0 */
+        v[3] = (s_last_motor_mode == 3u) ? (s_last_motor_target / 36.0f) : 0.0f;
+        v[4] = (bd != NULL) ?
+            (float)(AT8236_GetEncoderTotal(bd, phys) & 0xFFFFFF) : 0.0f;
+        BtDbg_SendTelemetry(0x11u, v, 5u);
+    }
+
+    /* ---- 0x12 舵机/升降, 固定 10 Hz ---- */
+    if (BtDbg_TelemetryDue(0x12u) && ((uint32_t)(now - s_12_ms) >= 100u))
+    {
+        uint16_t angle;
+
+        s_12_ms = now;
+        angle = Bucket_GetAngle();
+        v[0] = (float)angle;
+        /* 舵机没有独立的"目标角"读数, 目标位置即当前设定, 两列同源 */
+        v[1] = (float)angle;
+        v[2] = Lift_GetHeight();
+        v[3] = Lift_GetTarget();
+        BtDbg_SendTelemetry(0x12u, v, 4u);
+    }
+
+    /* ---- 0x13 四轮原始计数与速度交错 ---- */
+    if (BtDbg_TelemetryDue(0x13u))
+    {
+        for (uint8_t i = 0u; i < 4u; i++)
+        {
+            uint8_t phys = s_wheel_map[i];
+            v[2u * i] = (bd != NULL) ?
+                (float)(AT8236_GetEncoderTotal(bd, phys) & 0xFFFFFF) : 0.0f;
+            v[(2u * i) + 1u] = (bd != NULL) ?
+                AT8236_GetSpeedMmps(bd, phys) : 0.0f;
+        }
+        BtDbg_SendTelemetry(0x13u, v, 8u);
+    }
+#endif /* !PORT_HOST_TEST */
+}
+
+/* ---- 运动中收到无法解析的帧 -> 立即停车 ----
+ * 台架镜像里"任何串口字节即停车"的兜底在 BLE 下不能照搬: 0x31/0x32/0x34
+ * 本身就是字节流, 逐字节停车会把自己的控制指令也打断。因此这里用"协议层
+ * 解析失败计数增加"作为判据: 杂散终端输入会让 COBS 流错位并计入 rx_errors,
+ * 未知命令计入 unknown_cmds, 两者都说明有非预期发送端在往这条链路写。 */
+static void port_garbage_guard(void)
+{
+    static uint32_t s_last_bad;
+    const btdbg_stats_t *st = BtDbg_GetStats();
+    uint32_t bad;
+
+    if (st == NULL) { return; }
+    bad = st->rx_errors + st->unknown_cmds;
+    if (bad == s_last_bad) { return; }
+
+    s_last_bad = bad;
+    if (s_motion_active != 0u)
+    {
+        port_soft_stop();
+        BtDbg_NotifyMotionDone();
+    }
 }
 
 /* ---- 无编码器反馈 300ms 保护 (FB_GUARD_EN) ---- */
@@ -832,6 +944,7 @@ void PortExampleCar_Run(uint32_t now)
     }
 
     PortExampleCar_TelemetryTick(now);
+    port_garbage_guard();         /* 运动中收到无法解析的帧 = 立即停车(替代台架字节嗅探) */
     port_fb_guard(now);           /* 先处理故障/停车请求, 上报恢复不能抢 STOP。 */
     port_retry_single(now);
     port_service_board(now);       /* PID 重启补发 + 离线 >2s 的节流恢复, 从不 flash_reset。 */

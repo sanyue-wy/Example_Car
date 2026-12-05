@@ -423,7 +423,9 @@ int main(void)
     app = cfg->app;
     assert(app->device_model != 0);
     assert(strcmp(app->device_model, "example_car_warman39") == 0);
-    assert(app->caps_mask == 0x48u);        /* CAP_CHASSIS_DIFF | CAP_LIFT_AXIS */
+    /* ESTOP | MOTOR_CTRL | SERVO_CTRL | CHASSIS_DIFF | LIFT_AXIS:
+       上位机按 caps 做失败关闭, 少报一位对应指令就会被拒发. */
+    assert(app->caps_mask == 0x4Fu);
     assert(app->on_estop && app->on_motor_ctrl && app->on_servo_ctrl && app->on_chassis_move);
 
     /* --- 2a. 0x32 轮: 开环越界 -> 1 --- */

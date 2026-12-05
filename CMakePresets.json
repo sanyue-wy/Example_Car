@@ -92,6 +92,20 @@
             }
         },
         {
+            "name": "Vision",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Vision",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_FORCE_VISION": "ON",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
             "name": "Bench",
             "inherits": "Debug",
             "binaryDir": "${sourceDir}/build/Bench",
@@ -165,6 +179,10 @@
         {
             "name": "SpeedDir",
             "configurePreset": "SpeedDir"
+        },
+        {
+            "name": "Vision",
+            "configurePreset": "Vision"
         },
         {
             "name": "Bench",
