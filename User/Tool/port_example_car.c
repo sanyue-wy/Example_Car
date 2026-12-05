@@ -847,7 +847,11 @@ void PortExampleCar_Init(void)
     cfg.pset_ver       = BTDBG_PROTO_VER;
     cfg.save_param     = port_save_param;
     cfg.on_param_changed = port_on_param_changed;
-    cfg.watchdog_ms    = 1500u;
+    /* 看门狗: 任意校验通过的上行帧都会喂狗(核心 btdbg_core.c 的 last_feed),
+       但上位机空闲时 PING 周期是 1000ms, 用默认 1500ms 只剩 500ms 余量 ——
+       一次 PING 延迟/丢失就会误判成链路丢失并停车(联调中实际发生过)。
+       放宽到 2500ms: 容得下一次 PING 丢失, 真断链仍在 2.5s 内停住动作。 */
+    cfg.watchdog_ms    = 2500u;
     port_read_uid(cfg.uid);
 
     BtDbg_Init(&cfg);

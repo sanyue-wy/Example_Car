@@ -410,7 +410,9 @@ int main(void)
     assert(cfg->hal != 0 && cfg->hal->write_frame_async != 0 && cfg->hal->get_tick_ms != 0);
     assert(cfg->app != 0);
     assert(cfg->params != 0 && cfg->param_count >= 15u);
-    assert(cfg->watchdog_ms == 1500u);
+    /* 2500ms: 上位机空闲时 PING 周期 1000ms, 用 1500ms 只剩 500ms 余量,
+       一次 PING 丢失就会误停动作。真断链仍在 2.5s 内停车。 */
+    assert(cfg->watchdog_ms == 2500u);
     assert(uart1_port.on_rx != 0);   /* USART1 RX 已挂 */
 
     /* 参数表的环增益必须在 Init 时就下发到控制器, 否则整定改的是没人读的变量 */
