@@ -62,9 +62,13 @@ void Debug20_Init(Debug20 *d, uint32_t now_ms)
 /* 真正下发动作并进入 RUNNING; 返回 0 = 已启动, 非 0 = 启动失败 */
 static uint8_t begin_motion(Debug20 *d, const Debug20_IO *io, uint32_t now_ms)
 {
-    if ((io->start_motion == 0) ||
-        (io->start_motion(io->ctx, d->target_mm, d->speed_mmps,
-                          D20_MOTION_TIMEOUT_MS) == 0U)) {
+    /* 没有 hold 就没有任何停止路径: 一旦起跑, 中止/超时都只能置标志而不下发.
+       宁可拒绝这次自检, 也不能进入"能开不能停"的状态. */
+    if ((io->hold == 0) || (io->start_motion == 0)) {
+        return 1U;
+    }
+    if (io->start_motion(io->ctx, d->target_mm, d->speed_mmps,
+                         D20_MOTION_TIMEOUT_MS) == 0U) {
         return 1U;
     }
     d->started = 1U;

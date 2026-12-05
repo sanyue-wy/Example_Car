@@ -247,6 +247,19 @@ int main(void)
     Debug20_Tick(&d, 700U, &gated);
     assert(d.state == D20_WAIT_FEEDBACK && m.starts == 0U);
 
+    /* 没有 hold 回调就不能起跑: 否则中止/超时只有标志, 没有任何停止输出. */
+    m = (Mock){.fresh = 1U, .start_ok = 1U};
+    Debug20_Init(&d, 0U);
+    {
+        Debug20_IO nohold = make_io(&m);
+        nohold.hold = 0;
+        Debug20_Tick(&d, 100U, &nohold);
+        Debug20_Tick(&d, 600U, &nohold);
+        Debug20_Tick(&d, 3600U, &nohold);
+    }
+    assert(d.state == D20_ABORTED && d.failure == D20_FAIL_START);
+    assert(m.starts == 0U);
+
     /* 目标范围护栏: 超限必须被拒绝并保留原值. */
     m = (Mock){0};
     Debug20_Init(&d, 0U);
