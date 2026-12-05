@@ -55,6 +55,9 @@ static uint8_t  s_motion_active = 0u;        /* 有需要跟踪终态或 timeout
 /* 收到无法解析的帧导致的停车必须锁存: 否则 port_retry_single / port_service_board
  * 会在下一次 tick 把目标重新发出去, 等于停车失败。只有新的合法动作指令才清。 */
 static uint8_t  s_garbage_stop = 0u;
+/* 已上报过 FAULT/急停锁存: 此时不得再用 IDLE+0x07 覆盖, 否则上位机会把故障
+ * 状态降级成空闲, 锁存条消失。由 ESTOP_RESET 显式解除。 */
+static uint8_t  s_fault_latched = 0u;
 static uint8_t  s_motion_is_chassis = 0u;    /* 当前动作是否由底盘轮驱动(FB 守卫只对底盘有效) */
 static uint8_t  s_motion_is_cmotion = 0u;    /* 当前动作是否由 ChassisMotion 状态机管理 */
 #if (DEBUG_VISION_ENABLE == 1)
@@ -623,7 +626,10 @@ static void port_garbage_guard(void)
         /* IDLE + 0x07 = "通信/链路保护停车", 按契约不锁存, 上位机不弹复位条。
            每次触发都推一帧, 不是只在第一次推。装错成 FAULT 会要求 ESTOP_RESET,
            与这里"由下一条合法动作指令自行解除"的语义打架。 */
-        if (s_core_inited)
+        /* 只在没有更高优先级锁存时上报: 急停/故障锁存期间推 IDLE 会把上位机的
+           锁存状态降级成空闲, 故障条直接消失。这种 fail-open 必须避免。 */
+        if (s_core_inited && (s_fault_latched == 0u) &&
+            (DC_Motor_IsEmergencyStopped() == false))
         {
             BtDbg_SetState(BTDBG_ST_IDLE, BTDBG_R_WDG_TIMEOUT);
         }
@@ -810,6 +816,7 @@ static void port_on_param_changed(const btdbg_param_t *p)
         {
             DC_Motor_ClearFaults();
             g_ec_estop_reset = 0u;
+            s_fault_latched = 0u;   /* 显式复位后才允许再次上报 IDLE */
             BtDbg_SetState(BTDBG_ST_IDLE, BTDBG_R_IDLE_CONN);
         }
     }
@@ -1005,6 +1012,7 @@ void PortExampleCar_ReportFault(uint8_t reason)
     /* reason: 0x10 无编码器反馈 / 0x11 堵转 / 0x12 软限位.
      * 任一故障都必须 fail-closed: 先硬件停机再上报, 杜绝"检出故障却不停执行器". */
     port_hw_stop();
+    s_fault_latched = 1u;   /* 故障态优先于链路保护态, 直到 ESTOP_RESET 显式解除 */
     if (s_core_inited)
     {
         BtDbg_SetState(BTDBG_ST_FAULT, reason);
