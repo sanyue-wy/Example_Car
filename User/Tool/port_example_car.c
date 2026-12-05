@@ -54,7 +54,9 @@ static uint8_t  s_core_inited = 0u;          /* BtDbg_Init 是否已调用 */
 static uint8_t  s_motion_active = 0u;        /* 有需要跟踪终态或 timeout 的动作在跑 */
 /* 收到无法解析的帧导致的停车必须锁存: 否则 port_retry_single / port_service_board
  * 会在下一次 tick 把目标重新发出去, 等于停车失败。只有新的合法动作指令才清。 */
+#if (DEBUG_VISION_ENABLE == 1)
 static uint8_t  s_garbage_stop = 0u;
+#endif
 /* 已上报过 FAULT/急停锁存: 此时不得再用 IDLE+0x07 覆盖, 否则上位机会把故障
  * 状态降级成空闲, 锁存条消失。由 ESTOP_RESET 显式解除。 */
 static uint8_t  s_fault_latched = 0u;

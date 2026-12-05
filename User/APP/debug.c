@@ -1295,7 +1295,7 @@ static float Debug_EncSpeedMmps(int32_t denc, uint32_t dt_ms)
 {
     const Chassis_Object *ch = App_GetChassis();
     float counts_per_rev = 4532.0f;   /* 11 线 x4 x103, 与 app_config.h 一致 */
-    float wheel_mm       = 60.0f;
+    float wheel_mm       = 80.0f;
 
     if (ch != NULL)
     {
@@ -1648,6 +1648,381 @@ static void Debug_Run(uint32_t now)
                     (int)Elevating_GetState(Lift_GetObject()), Lift_GetFault());
             }
             break;
+    }
+}
+
+/*==============================================================================
+ * 第 6b 层: lift_probe_debug —— 升降机构交互诊断(丝杆会动!)
+ *
+ *   目的: 不依赖 AT8236/蓝牙, 只验证 TIM2 编码器 + TIM1 PWM + PB0/PB1 H 桥。
+ *   串口: USART1 115200 ASCII, 每条命令以 CR/LF 结束。
+ *
+ *     S / ?        状态(高度/目标/速度/计数/占空比/状态/故障)
+ *     O <‰> [ms]   开环占空比脉冲, 默认 +100‰(10%) 800ms, 上限 ±300‰ / 2000ms
+ *     U [mm/s]     速度向上, 默认 3mm/s, 上限 10mm/s, 持续 2000ms
+ *     D [mm/s]     速度向下, 默认 3mm/s, 上限 10mm/s, 持续 2000ms
+ *     P <mm>       绝对位置, 0..253mm, 最长 15000ms
+ *     X            立即停车
+ *     Z            当前位置设为零点
+ *     H            帮助
+ *
+ *   上电不自动动作。运动期间收到任何串口字节 = 立即停车并丢弃该行。
+ *   开环 O 用来区分"电机/H 桥没出力"和"编码器没脉冲"; 闭环 U/D/P 用来验证方向。
+ *============================================================================*/
+#elif (lift_probe_debug == 1)
+
+#define LP_LINE_MAX        24U
+#define LP_DUTY_MAX        300       /* ±30% */
+#define LP_PULSE_MS_MAX    2000U
+#define LP_SPEED_MAX_MMPS  10.0f
+#define LP_VEL_MS          2000U
+#define LP_POS_MS          15000U
+#define LP_NO_PULSE_MS     600U
+#define LP_STATUS_MS       500U
+
+typedef enum { LP_IDLE = 0, LP_OPEN, LP_VEL, LP_POS } LpMode_e;
+
+static struct
+{
+    volatile char    line[LP_LINE_MAX];
+    volatile uint8_t len;
+    volatile uint8_t ready;
+    volatile uint8_t stop_req;
+    char             cmd[LP_LINE_MAX];
+} s_lp;
+
+static volatile LpMode_e s_lp_mode;
+static uint32_t s_lp_deadline_ms;
+static uint32_t s_lp_status_ms;
+static uint32_t s_lp_change_ms;
+static int32_t  s_lp_count0;
+static int32_t  s_lp_last_count;
+
+static char lp_upper(char c)
+{
+    return ((c >= 'a') && (c <= 'z')) ? (char)(c - 'a' + 'A') : c;
+}
+
+static const char *lp_skip(const char *s)
+{
+    while ((*s == ' ') || (*s == '\t')) { s++; }
+    return s;
+}
+
+static uint8_t lp_take_int(const char **ps, int32_t *out)
+{
+    const char *s = lp_skip(*ps);
+    int32_t v = 0;
+    int8_t sign = 1;
+    uint8_t any = 0U;
+
+    if ((*s == '-') || (*s == '+'))
+    {
+        if (*s == '-') { sign = -1; }
+        s++;
+    }
+    while ((*s >= '0') && (*s <= '9'))
+    {
+        if (v < 1000000) { v = (v * 10) + (int32_t)(*s - '0'); }
+        s++;
+        any = 1U;
+    }
+    if (any == 0U) { return 0U; }
+    *out = v * (int32_t)sign;
+    *ps = s;
+    return 1U;
+}
+
+static void lp_status(void)
+{
+    Elevating_Object *lift = Lift_GetObject();
+    float h = Lift_GetHeight();
+    float t = Lift_GetTarget();
+    float v = Lift_GetSpeedMmS();
+
+    DBG("[lprobe] h=%ld.%.2ld tgt=%ld.%.2ld v=%ld.%.2ld cnt=%ld duty=%d st=%d flt=0x%02X hom=%d\r\n",
+        MM_INT(h), MM_FRAC(h), MM_INT(t), MM_FRAC(t), MM_INT(v), MM_FRAC(v),
+        (long)Lift_GetCount(), (int)Lift_GetDuty(),
+        (int)Elevating_GetState(lift), Lift_GetFault(),
+        (int)Lift_GetHomingState());
+}
+
+static void lp_help(void)
+{
+    DBG("[lprobe] S status | O <permille> [ms] open-loop | U/D [mm/s] | P <mm> | X stop | Z zero\r\n");
+}
+
+static void lp_stop(const char *why)
+{
+    Elevating_Stop(Lift_GetObject());
+    s_lp_mode = LP_IDLE;
+    DBG("[lprobe] STOP(%s) cnt=%ld h=%ld.%.2ld duty=%d\r\n",
+        why, (long)Lift_GetCount(),
+        MM_INT(Lift_GetHeight()), MM_FRAC(Lift_GetHeight()),
+        (int)Lift_GetDuty());
+}
+
+static void lp_track(uint32_t now)
+{
+    s_lp_last_count = Lift_GetCount();
+    s_lp_count0     = s_lp_last_count;
+    s_lp_change_ms  = now;
+    s_lp_status_ms  = now;
+}
+
+static void lp_begin_open(int32_t permille, uint32_t ms, uint32_t now)
+{
+    Elevating_Object *lift = Lift_GetObject();
+
+    Elevating_Stop(lift);                         /* 退出闭环/速度模式 */
+    EncoderMotor_SetDuty(&lift->motor, (int16_t)permille);
+    s_lp_mode        = LP_OPEN;
+    s_lp_deadline_ms = now + ms;
+    lp_track(now);
+    DBG("[lprobe] OPEN duty=%d permille for %lums\r\n",
+        (int)permille, (unsigned long)ms);
+}
+
+static void lp_begin_vel(float mm_s, uint32_t now)
+{
+    uint8_t rc = Lift_SetSpeedMmS(mm_s);
+
+    if (rc != 0U)
+    {
+        DBG("[lprobe] [FAIL] SetSpeedMmS(%ld.%.2ld) rc=%u\r\n",
+            MM_INT(mm_s), MM_FRAC(mm_s), (unsigned)rc);
+        return;
+    }
+    s_lp_mode        = LP_VEL;
+    s_lp_deadline_ms = now + LP_VEL_MS;
+    lp_track(now);
+    DBG("[lprobe] VEL %ld.%.2ld mm/s for %lums\r\n",
+        MM_INT(mm_s), MM_FRAC(mm_s), (unsigned long)LP_VEL_MS);
+}
+
+static void lp_begin_pos(float mm, uint32_t now)
+{
+    uint8_t rc = Lift_SetHeight(mm);
+
+    if (rc != 0U)
+    {
+        DBG("[lprobe] [FAIL] SetHeight(%ld.%.2ld) rc=%u\r\n",
+            MM_INT(mm), MM_FRAC(mm), (unsigned)rc);
+        return;
+    }
+    s_lp_mode        = LP_POS;
+    s_lp_deadline_ms = now + LP_POS_MS;
+    lp_track(now);
+    DBG("[lprobe] POS target=%ld.%.2ld mm (max %lums)\r\n",
+        MM_INT(mm), MM_FRAC(mm), (unsigned long)LP_POS_MS);
+}
+
+static void lp_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
+{
+    uint16_t i;
+
+    (void)port;
+    for (i = 0U; i < size; i++)
+    {
+        char c = (char)data[i];
+
+        /* 运动期间任何字节都只当停车请求, 不解析命令. */
+        if (s_lp_mode != LP_IDLE)
+        {
+            s_lp.stop_req = 1U;
+            s_lp.len = 0U;
+            continue;
+        }
+
+        if ((c == '\r') || (c == '\n'))
+        {
+            if ((s_lp.len != 0U) && (s_lp.ready == 0U))
+            {
+                uint8_t n = s_lp.len;
+                uint8_t k;
+
+                if (n >= LP_LINE_MAX) { n = (uint8_t)(LP_LINE_MAX - 1U); }
+                for (k = 0U; k < n; k++) { s_lp.cmd[k] = s_lp.line[k]; }
+                s_lp.cmd[n] = '\0';
+                s_lp.ready = 1U;
+            }
+            s_lp.len = 0U;
+        }
+        else if (s_lp.len < (uint8_t)(LP_LINE_MAX - 1U))
+        {
+            s_lp.line[s_lp.len] = c;
+            s_lp.len++;
+        }
+    }
+}
+
+static void Debug_Init(void)
+{
+    s_lp.len = 0U;
+    s_lp.ready = 0U;
+    s_lp.stop_req = 0U;
+    s_lp.cmd[0] = '\0';
+    s_lp_mode = LP_IDLE;
+    s_lp_status_ms = HAL_GetTick();
+
+    /* 使能升降组: 同时打开 DC_Motor 的升降堵转统计. 不产生任何动作. */
+    DC_Motor_Enable(DC_MOTOR_LIFT, true);
+    Elevating_Stop(Lift_GetObject());
+    uart1_port.on_rx = lp_uart_rx;
+
+    DBG("[lprobe] USART1 115200 ready; H=help; no auto motion\r\n");
+    lp_status();
+}
+
+static void Debug_Run(uint32_t now)
+{
+    Elevating_Object *lift = Lift_GetObject();
+
+    if (s_lp.stop_req != 0U)
+    {
+        s_lp.stop_req = 0U;
+        if (s_lp_mode != LP_IDLE) { lp_stop("serial"); }
+    }
+
+    if (s_lp.ready != 0U)
+    {
+        const char *p;
+        char op;
+
+        s_lp.ready = 0U;
+        p = lp_skip(s_lp.cmd);
+        op = (char)lp_upper(*p);
+        if (*p != '\0') { p++; }
+
+        switch (op)
+        {
+        case 'S':
+        case '?':
+            lp_status();
+            break;
+
+        case 'H':
+            lp_help();
+            break;
+
+        case 'X':
+            if (s_lp_mode != LP_IDLE) { lp_stop("cmd"); }
+            else { DBG("[lprobe] already idle\r\n"); }
+            break;
+
+        case 'Z':
+            lp_stop("zero");
+            Lift_SetZero();
+            DBG("[lprobe] zero set, cnt=%ld\r\n", (long)Lift_GetCount());
+            break;
+
+        case 'O':
+        {
+            int32_t duty = 100;
+            int32_t ms = 800;
+
+            (void)lp_take_int(&p, &duty);
+            if (lp_take_int(&p, &ms) == 0U) { ms = 800; }
+            if (duty > LP_DUTY_MAX) { duty = LP_DUTY_MAX; }
+            if (duty < -LP_DUTY_MAX) { duty = -LP_DUTY_MAX; }
+            if (ms < 100) { ms = 100; }
+            if (ms > (int32_t)LP_PULSE_MS_MAX) { ms = (int32_t)LP_PULSE_MS_MAX; }
+            lp_begin_open(duty, (uint32_t)ms, now);
+            break;
+        }
+
+        case 'U':
+        case 'D':
+        {
+            int32_t spd = 3;
+            float mm_s;
+
+            (void)lp_take_int(&p, &spd);
+            if (spd < 1) { spd = 1; }
+            if (spd > (int32_t)LP_SPEED_MAX_MMPS) { spd = (int32_t)LP_SPEED_MAX_MMPS; }
+            mm_s = (float)spd;
+            if (op == 'D') { mm_s = -mm_s; }
+            lp_begin_vel(mm_s, now);
+            break;
+        }
+
+        case 'P':
+        {
+            int32_t mm = 0;
+
+            if (lp_take_int(&p, &mm) == 0U)
+            {
+                DBG("[lprobe] [FAIL] P needs target mm\r\n");
+                break;
+            }
+            if (mm < 0) { mm = 0; }
+            if (mm > (int32_t)LIFT_TRAVEL_MAX_MM) { mm = (int32_t)LIFT_TRAVEL_MAX_MM; }
+            lp_begin_pos((float)mm, now);
+            break;
+        }
+
+        default:
+            if (op != '\0') { DBG("[lprobe] [FAIL] unknown '%c'\r\n", op); }
+            lp_help();
+            break;
+        }
+    }
+
+    if (s_lp_mode != LP_IDLE)
+    {
+        int32_t cnt = Lift_GetCount();
+        uint8_t fault = Lift_GetFault();
+        Elevating_State_e st = Elevating_GetState(lift);
+
+        if (cnt != s_lp_last_count)
+        {
+            s_lp_last_count = cnt;
+            s_lp_change_ms = now;
+        }
+
+        if ((fault & (uint8_t)(LIFT_FAULT_TIMEOUT | LIFT_FAULT_RANGE | LIFT_FAULT_MOTOR)) != 0U)
+        {
+            DBG("[lprobe] [FAIL] lift fault=0x%02X\r\n", fault);
+            lp_stop("fault");
+        }
+        else if (st == ELEVATING_STATE_ERROR)
+        {
+            DBG("[lprobe] [FAIL] elevator state=ERROR\r\n");
+            lp_stop("state");
+        }
+        else if ((s_lp_mode == LP_POS) && Elevating_IsArrived(lift))
+        {
+            DBG("[lprobe] [PASS] arrived h=%ld.%.2ld cnt=%ld\r\n",
+                MM_INT(Lift_GetHeight()), MM_FRAC(Lift_GetHeight()),
+                (long)cnt);
+            lp_stop("arrived");
+        }
+        else if ((uint32_t)(now - s_lp_change_ms) >= LP_NO_PULSE_MS)
+        {
+            DBG("[lprobe] [FAIL] no encoder pulse for %lums (cnt=%ld duty=%d st=%d)\r\n",
+                (unsigned long)LP_NO_PULSE_MS, (long)cnt,
+                (int)Lift_GetDuty(), (int)st);
+            lp_stop("no-pulse");
+        }
+        else if ((int32_t)(now - s_lp_deadline_ms) >= 0)
+        {
+            DBG("[lprobe] [PASS] done: dcount=%ld h=%ld.%.2ld v=%ld.%.2ld duty=%d st=%d\r\n",
+                (long)(cnt - s_lp_count0),
+                MM_INT(Lift_GetHeight()), MM_FRAC(Lift_GetHeight()),
+                MM_INT(Lift_GetSpeedMmS()), MM_FRAC(Lift_GetSpeedMmS()),
+                (int)Lift_GetDuty(), (int)st);
+            lp_stop("timeout");
+        }
+        else if ((uint32_t)(now - s_lp_status_ms) >= LP_STATUS_MS)
+        {
+            s_lp_status_ms = now;
+            lp_status();
+        }
+    }
+    else if ((uint32_t)(now - s_lp_status_ms) >= 1000U)
+    {
+        s_lp_status_ms = now;
+        lp_status();
     }
 }
 

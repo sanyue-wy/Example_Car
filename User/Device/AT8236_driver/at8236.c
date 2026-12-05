@@ -624,7 +624,7 @@ static int16_t AT8236_ClampCmd(AT8236_Object *dev, int16_t value, int16_t limit)
 /* Exported functions ---------------------------------------------------------*/
 
 /**
-  * @brief  填入底盘 JGA25-370-103K + 60mm 轮的主控默认配置(不写驱动板)
+  * @brief  填入底盘 JGA25-370-103K + 80mm 轮的主控默认配置(不写驱动板)
   * @param  cfg   待填配置
   * @param  huart 串口句柄(本工程 &huart2)
   * @param  name  调试名, NULL 用 "AT8236"
@@ -642,7 +642,7 @@ void AT8236_DefaultConfig(AT8236_Config_t *cfg, UART_HandleTypeDef *huart, const
   cfg->motor_type        = AT8236_MOTOR_310;
   cfg->encoder_lines     = 11U;
   cfg->gear_ratio        = 103U;
-  cfg->wheel_diameter_mm = 60.0f;
+  cfg->wheel_diameter_mm = 80.0f;
   cfg->deadzone          = 1600U;
   cfg->pid_kp            = 0.8f;   /* 驱动板出厂默认, 仅 ConfigPID 时下发 */
   cfg->pid_ki            = 0.06f;

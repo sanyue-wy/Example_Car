@@ -122,7 +122,7 @@ static void test_confirmed_chassis_baseline(void)
     assert(s_tx_calls == before); /* Host config/init must not write board Flash. */
     assert(s_board.cfg.encoder_lines == 11U);
     assert(s_board.cfg.gear_ratio == 103U);
-    assert(s_board.cfg.wheel_diameter_mm == 60.0f);
+    assert(s_board.cfg.wheel_diameter_mm == 80.0f);
     Chassis_DefaultConfig(&cfg);
     assert(cfg.wheel_diameter_mm == s_board.cfg.wheel_diameter_mm);
     assert(cfg.counts_per_rev == 4532U); /* 11 x 4 x 103, not CGM's 100 ratio. */
@@ -345,7 +345,7 @@ static void test_preempted_config(void)
     s_before_disable = interrupt_stop;
     assert(AT8236_ConfigWheelDiameter(&s_board, 60.1234f) == AT8236_ERR_BUSY);
     expect_frame("$spd:0,0,0,0#");
-    assert(s_board.cfg.wheel_diameter_mm == 60.0f);
+    assert(s_board.cfg.wheel_diameter_mm == 80.0f);
     complete(&huart2);
     s_before_disable = interrupt_stop;
     assert(AT8236_ConfigPID(&s_board, 9.0f, 9.0f, 9.0f) == AT8236_ERR_BUSY);
@@ -740,6 +740,6 @@ int main(void)
     test_uart1_ring_unchanged();
     test_hold_busy_retry();
     test_motion_stop_restores_primask();
-    puts("ALL PASS: real AT8236/UART/chassis/motion (20 test groups; confirmed 11/103/60mm baseline/read-only replies/plain text/resync/fixed-point/freshness/restart/RX-error-resync/DMA-HT/integer frames/busy/preemption/PRIMASK/HOLD retry)");
+    puts("ALL PASS: real AT8236/UART/chassis/motion (20 test groups; confirmed 11/103/80mm baseline/read-only replies/plain text/resync/fixed-point/freshness/restart/RX-error-resync/DMA-HT/integer frames/busy/preemption/PRIMASK/HOLD retry)");
     return 0;
 }

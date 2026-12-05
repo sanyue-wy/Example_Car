@@ -54,6 +54,9 @@
 #ifndef lift_debug
 #define lift_debug          0   /* 6. 升降回零/位置闭环, 丝杆会动! */
 #endif
+#ifndef lift_probe_debug
+#define lift_probe_debug    0   /* 6b. 升降交互诊断: 串口 O/U/D/P/X/Z/S, 丝杆会动! */
+#endif
 #ifndef chassis_debug
 #define chassis_debug       0   /* 7. 直行/转角标定, 车会跑! */
 #endif
@@ -139,6 +142,7 @@
  *============================================================================*/
 #define DEBUG_LAYER_SUM  (uart_debug + encoder_debug + motor_open_debug + \
                           motor_pid_debug + servo_debug + lift_debug + \
+                          lift_probe_debug + \
                           chassis_debug + chassis_20cm_debug + chassis_dist_debug + \
                           bench_debug + encoder_dir_debug + \
                           wheel_probe_debug + speed_dir_debug + script_debug + \
@@ -179,14 +183,15 @@
 #endif
 
 #if ((chassis_20cm_debug == 1) || (chassis_dist_debug == 1) || \
-     (bench_debug == 1) || \
+     (bench_debug == 1) || (lift_probe_debug == 1) || \
      (encoder_dir_debug == 1) || (wheel_probe_debug == 1) || \
      (speed_dir_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
 #error "debug_config.h: ASCII debug layers require DEBUG_VISION_ENABLE=0"
 #endif
 
 /* 整车定距会真的开动: 禁止与写板参数/恢复出厂同时编进来 */
-#if ((chassis_dist_debug == 1) || (bench_debug == 1)) && \
+#if ((chassis_dist_debug == 1) || (bench_debug == 1) || \
+     (lift_probe_debug == 1)) && \
     ((defined(BTDBG_BOARD_PROVISION) && (BTDBG_BOARD_PROVISION != 0)) || \
      (defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET != 0)))
 #error "bench motion layers forbid board provisioning and factory reset"

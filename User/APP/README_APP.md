@@ -12,6 +12,7 @@
 |---|---|---|
 | MCU | STM32F103C8T6，64 KB Flash / 20 KB RAM，HSE 8 MHz ×9 = 72 MHz | `Example_Car.ioc`、链接脚本 |
 | 底盘 | **AT8236 四路串口驱动板**，四轮差速；驱动板内部闭环，主控只下发轮速 mm/s | `User/Device/AT8236_driver/` |
+| 底盘几何 | 车头所在边（车宽）**249.5 mm**，另一边（车头到车尾）**260 mm**，轮径 **Ø80 mm** | 2026-12-05 用户实测 |
 | 底盘串口 | **USART2 (PA2/PA3)**，115200 8N1 | `usart.txt`、`at8236.c` |
 | 驱动板供电 | **5V 与 GND 必须接**（手册接线表：RX2→PA2、TX2→PA3、GND→GND、5V→5V），电机功率另接 5–12V | `小车控制与编码器读取-USART.pdf`、`四路电机驱动板简介.pdf` |
 | 打印串口 | **USART1 (PA9/PA10)**，115200 8N1 | `drv_uart.c` |
@@ -170,6 +171,7 @@ PB12 不是独立硬件断电急停；Debug20cm 对它的采样是主循环软�
 | 5 | `motor_pid_debug` | 车架空，100/200/300 mm/s 阶跃 | 稳态误差与超调可接受；驱动板内环参数用板子上位机 `$mpid` 调 |
 | 6 | `servo_debug` | 铲斗四姿态循环 | 记录 STOW/SCOOP/CARRY/DUMP 的实际角度，回填 `app_config.h` |
 | 7 | `lift_debug` | 回零 → LEVEL1 → HOME | 打印到位误差应 < 1 mm；回零失败先查 TIM2/PB0/PB1 |
+| 7a | CMake `LiftProbe` preset | 串口 `O/U/D/P/X/Z/S` 交互诊断，上电不自动动作 | 开环 `O` 看 duty/count；闭环 `U/D` 看方向；见 §5.6 |
 | 8 | `chassis_debug` | 直行 1000 mm、原地转 90°×4 | 用卷尺量并校准轮径（AT8236轮径配置采用3位定点格式）；转角误差按比例修正 `TRACK_WIDTH_MM` |
 | 2a | CMake `EncoderDir` preset | **不驱动电机**，只发 `$pwm:0` 释放轮子；手推整车向车头约 20 cm | 四轮 raw 方向与当前 `feedback_invert_mask` 是否一致；打印建议 mask，见 §5.4 |
 | 2b | CMake `WheelProbe` preset | **必须架空**；M1→M4 逐轮小 PWM 正/反短脉冲 | 打印每路正/反 PWM 的计数变化，判断 A/B 相序是否与驱动方向一致，见 §5.5 |
@@ -287,10 +289,37 @@ cmake --build --preset WheelProbe
 | 抖 | 抖 | 电机本体、线缆或该通道功率级 |
 | 正常 | 抖 | 少见，多为 PWM 死区/供电跌落 |
 
-参考值：67mm 轮、4532 计数/圈，200 mm/s 时 500ms 增量约 **2150**；
+参考值：80mm 轮、4532 计数/圈，200 mm/s 时 500ms 增量约 **1800**；
 明显低于这个数（尤其是断断续续）说明编码器反馈有问题。
 
 > 排查完**务必把插头换回原位**，否则 `chassis_map.h` 的映射与 `invert_mask` 全部失效。
+
+### 5.6 LiftProbe：升降机构交互诊断（丝杆会动！）
+
+```bash
+cmake --preset LiftProbe
+cmake --build --preset LiftProbe
+# 固件: build/LiftProbe/Example_Car.elf；USART1 115200 ASCII
+```
+
+上电**不自动动作**，所有命令以 CR/LF 结束；运动期间收到任何字节立即停车并丢弃该行。
+
+| 命令 | 作用 | 默认/上限 |
+|---|---|---|
+| `S` / `?` | 打印高度、目标、速度、计数、duty、状态、故障、回零状态 | — |
+| `O <‰> [ms]` | 开环占空比脉冲，直接走 `EncoderMotor_SetDuty` | 默认 100‰(10%) / 800ms；上限 ±300‰ / 2000ms |
+| `U [mm/s]` / `D [mm/s]` | 速度模式向上/向下 | 默认 3mm/s，上限 10mm/s，持续 2s |
+| `P <mm>` | 绝对位置 | 0..253mm，最长 15s |
+| `X` | 立即停车 | — |
+| `Z` | 当前位置设为零点 | — |
+| `H` | 帮助 | — |
+
+判读：
+
+- `O` 开环：`duty` 非零但 `cnt` 不变 → 电机没供电、H 桥没使能、电机线/编码器线没接；`duty=0` → 固件没有输出。
+- `U/D` 闭环：`cnt` 变化方向与 `U` 预期相反 → 升降方向接反，检查 `ELEVATING_UP_SIGN` / `ELEVATING_ENC_INVERT` 或交换电机线。
+- 动作开始后 **600ms** 内编码器计数完全不变会打印 `[FAIL] no encoder pulse` 并自动停车。
+- 硬件对应：编码器 TIM2_CH1/CH2 = PA0/PA1；电机 TIM1_CH1 PWM = PA8；方向 H 桥 IN1=PB0、IN2=PB1；固件没有 STBY/使能脚。
 
 ---
 
@@ -433,7 +462,7 @@ cmake --preset Release && cmake --build --preset Release
 它额外等待 600ms boot 窗口，按 `mtype → mline → mphase → wdiameter → deadzone`
 各提交一次，逐项等 UART 空闲（最多 100ms）且写后延时 100ms；任一提交失败即停止后续配置。
 取值来自现有 `board_cfg`：当前为 **2 / 11 / 103 / 60 / 1600**；
-`mphase` 是**减速比**，不是电机方向/相序。轮径使用3位定点毫米值，例如60.000mm编码为 `$wdiameter:60000#`；不要按旧文档的整数毫米帧配置。
+`mphase` 是**减速比**，不是电机方向/相序。轮径使用3位定点毫米值，例如80.000mm编码为 `$wdiameter:80000#`；不要按旧文档的整数毫米帧配置。
 正常镜像不会新增这些 Flash 写入，原有显式 `BTDBG_BOARD_RESET` 入口保持独立，禁止自动恢复出厂。
 
 ```bash
@@ -477,8 +506,8 @@ UART 接受提交不代表驱动板已应答或写 Flash 成功，不能仅凭�
 2. **升降行程**：现有 `elevating.c` 软限位 200 mm，是否与实际丝杆一致？
    若换了 >262 mm 的丝杆，L2 方案可启用（每块多 5 分）。
 3. **舵机四姿态角**（`BUCKET_ANG_*`）目前是估计值，必须实测后回填。
-4. **轮距 `TRACK_WIDTH_MM = 150`**：`chassis.c` 注释里的默认值，需实测
-   （原地转 90°×4 用 `chassis_debug` 标定）。
+4. **轮距 `TRACK_WIDTH_MM = 249.5`**：2026-12-05 按车身车头边实测填入，
+   仍建议用 `chassis_debug` 原地转 90°×4 复核（轮心距与车身外廓可能有偏差）。
 5. **脚本中的路径距离**：所有 `/* TUNE */` 项需按实际赛道实测。
 6. **规则解释待确认**（任务书 §5.8.5）：
    - "结束后舵机保持固定脉宽"是否算"停止所有功能"？

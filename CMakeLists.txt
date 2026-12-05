@@ -167,6 +167,10 @@ endif()
 if(BTDBG_BENCH_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
 endif()
+# 升降机构交互诊断: O/U/D/P/X/Z/S 串口命令, 上电不自动动作, 丝杆会动.
+if(BTDBG_LIFT_PROBE_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE lift_probe_debug=1)
+endif()
 # One-shot M1 closed-loop probe: physical PB12 arm, -50mm/s for at most 250ms.
 if(BTDBG_SINGLE_MOTOR_SAFE_PROBE)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE

@@ -51,7 +51,7 @@ float   g_ec_chassis_acc      = 600.0f;  /* 加速度限制 mm/s2 */
 float   g_ec_servo_min_deg    = 90.0f;   /* 铲斗安全下限: 向下 45° 极限 */
 float   g_ec_servo_max_deg    = 180.0f;  /* 铲斗安全上限: 向上 45° 极限 */
 
-float   g_ec_wheel_dia_mm     = 60.0f;   /* WHEEL_DIAMETER_MM */
+float   g_ec_wheel_dia_mm     = 80.0f;   /* WHEEL_DIAMETER_MM */
 float   g_ec_gear_ratio       = 103.0f;  /* 减速比 */
 
 uint8_t g_ec_fb_guard_en      = 1u;       /* 无编码器反馈 300ms 保护: 默认开 */

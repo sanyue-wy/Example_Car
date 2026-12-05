@@ -407,7 +407,7 @@ static void Chassis_WrapYaw(float *yaw_rad)
 /* Exported functions ---------------------------------------------------------*/
 
 /**
-  * @brief  本工程默认配置(JGA25-370-103K, 60mm 轮, 234mm 轮距)
+  * @brief  本工程默认配置(JGA25-370-103K, 80mm 轮, 249.5mm 轮距)
   */
 void Chassis_DefaultConfig(Chassis_Config_t *cfg)
 {
@@ -418,8 +418,8 @@ void Chassis_DefaultConfig(Chassis_Config_t *cfg)
 
   memset(cfg, 0, sizeof(*cfg));
   cfg->name                 = "CHASSIS";
-  cfg->track_width_mm       = 234.0f;
-  cfg->wheel_diameter_mm    = 60.0f;
+  cfg->track_width_mm       = 249.5f;
+  cfg->wheel_diameter_mm    = 80.0f;
   cfg->counts_per_rev       = 4532U; /* 11 线 × 4 倍频 × 103 减速比 */
   cfg->max_linear_mmps      = 300.0f;
   cfg->max_angular_dps      = 180.0f;
