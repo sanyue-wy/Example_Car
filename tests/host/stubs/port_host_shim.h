@@ -34,12 +34,18 @@ extern UART_PortObject uart1_port;
 typedef struct AT8236_Object
 {
     UART_PortObject uart;
+    uint32_t last_total_rx_ms;
 } AT8236_Object;
+#define AT8236_ERR_BUSY 3u
 typedef struct Chassis_Object
 {
     volatile uint8_t hold_pending;
     volatile uint8_t coast_pending;
+    volatile uint8_t external_control;
+    uint8_t enabled;
 } Chassis_Object;
+void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled);
+uint8_t AT8236_HasFreshTotals(const AT8236_Object *dev, uint32_t now, uint32_t timeout);
 const Chassis_Object *App_GetChassis(void);
 uint8_t UART_Port_TxBusy(UART_PortObject *port);
 uint8_t AT8236_IsOnline(const AT8236_Object *dev, uint32_t now, uint32_t timeout);

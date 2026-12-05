@@ -35,7 +35,7 @@ void PortExampleCar_ReportFault(uint8_t reason);
  *  id 返回 0xFF 表示还没收到过 0x32. 任一指针可传 NULL. */
 void PortExampleCar_GetLastMotorCmd(uint8_t *id, uint8_t *mode, float *target);
 
-/** 0x32 单轮测试进行中? 为真时底盘节拍必须停发, 否则会把单轮指令覆盖成 0. */
+/** 0x32 单轮测试进行中? Chassis_Task 必须继续运行, 仅外控门控抑制普通输出。 */
 bool PortExampleCar_SingleWheelActive(void);
 
 #ifdef __cplusplus

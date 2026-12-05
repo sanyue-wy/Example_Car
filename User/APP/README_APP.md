@@ -13,13 +13,14 @@
 | MCU | STM32F103C8T6，64 KB Flash / 20 KB RAM，HSE 8 MHz ×9 = 72 MHz | `Example_Car.ioc`、链接脚本 |
 | 底盘 | **AT8236 四路串口驱动板**，四轮差速；驱动板内部闭环，主控只下发轮速 mm/s | `User/Device/AT8236_driver/` |
 | 底盘串口 | **USART2 (PA2/PA3)**，115200 8N1 | `usart.txt`、`at8236.c` |
+| 驱动板供电 | **5V 与 GND 必须接**（手册接线表：RX2→PA2、TX2→PA3、GND→GND、5V→5V），电机功率另接 5–12V | `小车控制与编码器读取-USART.pdf`、`四路电机驱动板简介.pdf` |
 | 打印串口 | **USART1 (PA9/PA10)**，115200 8N1 | `drv_uart.c` |
 | 升降 | 编码器直流电机 → 丝杆；**TIM1_CH1 (PA8) PWM 20 kHz** + **PB0/PB1** 方向 + **TIM2 (PA0/PA1) 编码器** | `elevating.c` |
 | 升降行程 | **200 mm**（丝杆导程 2 mm/圈，4532 计数/输出轴圈） | `elevating.c` |
 | 铲斗 | 1 路舵机，**TIM3_CH1 (PA6)**，50 Hz（按用户确认从 TIM1 改到 TIM3） | `bucket.c` |
 | 陀螺仪 | **无** → 航向只能靠四轮编码器里程计 | 用户确认 |
-| 启动键 | **PB12**，上拉输入，按下接 GND —— **CubeMX 尚未配置** | §3 待补清单 |
-| 结束 LED | **PC13**，低电平点亮 —— **CubeMX 尚未配置** | §3 待补清单 |
+| 启动键 | **PB12**，上拉输入，按下接 GND —— 已配置于当前 `Example_Car.ioc` | `Core/Src/gpio.c` |
+| 结束 LED | **PC13**，低电平点亮 —— 已配置于当前 `Example_Car.ioc` | `Core/Src/gpio.c` |
 | 蓝牙 | HC-05 接 **USART1**（与打印同口，按用户指定）| §6 |
 
 ### 1.1 外设占用表
@@ -34,8 +35,8 @@
 | TIM3 CH1 | 铲斗舵机 50 Hz | `bucket.c` | PA6 |
 | TIM4 | 系统 1 ms 节拍 | `drv_tim.c` | 控制环 5 ms 分频 |
 | GPIOB PB0/PB1 | 升降 H 桥 IN1/IN2 | `encoder_motor.c` | |
-| GPIOB PB12 | 启动键 | `app.c` | **待 CubeMX 配置** |
-| GPIOC PC13 | 结束指示 LED | `app.c` | **待 CubeMX 配置** |
+| GPIOB PB12 | 启动键/调试运行中止输入 | `app.c`、Debug20cm | `.ioc` 已配置上拉输入；物理接线仍需现场确认 |
+| GPIOC PC13 | 结束指示 LED | `app.c` | `.ioc` 已配置输出 |
 | SysTick | HAL 时间基 | HAL | 1 ms |
 
 > **说明**：任务书假设的"5 路独立编码器 + 4 路 PWM 直驱"在本硬件上不存在。
@@ -96,16 +97,16 @@ User/
 
 ---
 
-## 3. CubeMX 待补清单（**必须先做，否则比赛固件会主动进故障态**）
+## 3. CubeMX GPIO 配置核对（当前工程已配置）
 
-当前 `.ioc` 里 **没有** PB12 / PC13 的配置。按任务书 §0.2 的规定，我没有手改
-`MX_GPIO_Init()`，请你在 CubeMX 中补上后重新生成：
+当前 `Example_Car.ioc` 与 `Core/Src/gpio.c` 已配置 PB12、PC13；不需要为本次 Debug20cm 测试重新生成 CubeMX 代码。构建/上车前仍应确认使用的是本仓库对应的固件和实际板卡接线：
 
-| 步骤 | 引脚 | 配置 | 说明 |
-|---|---|---|---|
-| 1 | **PB12** | `GPIO_Input`，Pull-up，Label=`START_KEY` | 启动键，按下接 GND |
-| 2 | **PC13** | `GPIO_Output`，Output Level=High，Push-Pull，Low speed，Label=`STATUS_LED` | 板载蓝灯，低电平点亮 |
-| 3 | 生成代码（GCC / CMake） | — | 只需 `MX_GPIO_Init()` 的 USER CODE 区不动 |
+| 引脚 | 当前配置 | 用途 |
+|---|---|---|
+| **PB12** | `GPIO_Input`，Pull-up，Label=`START_KEY` | 启动键；Debug20cm 运行时轮询为软件中止输入，按下接 GND |
+| **PC13** | `GPIO_Output`，Output Level=High，Push-Pull，Low speed，Label=`STATUS_LED` | 板载蓝灯，低电平点亮 |
+
+PB12 不是独立硬件断电急停；Debug20cm 对它的采样是主循环软件中止，不能替代经过实车验证的急停/断电措施。
 
 另外确认以下项（当前 `.ioc` 已满足，但数值需核对）：
 
@@ -122,8 +123,7 @@ User/
   （铲斗走 `bucket.c` + TIM3），保留该文件只为不破坏既有目录结构；
   **不要**在 APP 层调用 `Servo_Init()`/`Grip_Init()`。
 
-> 若暂时没有 PB12/PC13，可在 `app.h` 把 `APP_START_KEY_FALLBACK` 置 1，
-> 用"USART1 收到任意字节"触发启动。这**只允许 RUN_DEBUG**；`RUN_MATCH` 下会直接 `#error`。
+> 仅在专门的 RUN_DEBUG 普通调试中，且明确接受无物理按键输入的风险时，才可用 `APP_START_KEY_FALLBACK=1` 作为启动兜底；`RUN_MATCH` 和 Debug20cm 都不允许此兜底。它不是急停，也不会使未配置的 PB12 变成有效输入。
 
 ---
 
@@ -170,9 +170,89 @@ User/
 | 5 | `motor_pid_debug` | 车架空，100/200/300 mm/s 阶跃 | 稳态误差与超调可接受；驱动板内环参数用板子上位机 `$mpid` 调 |
 | 6 | `servo_debug` | 铲斗四姿态循环 | 记录 STOW/SCOOP/CARRY/DUMP 的实际角度，回填 `app_config.h` |
 | 7 | `lift_debug` | 回零 → LEVEL1 → HOME | 打印到位误差应 < 1 mm；回零失败先查 TIM2/PB0/PB1 |
-| 8 | `chassis_debug` | 直行 1000 mm、原地转 90°×4 | 用卷尺量：新轮径 = 67 × 1000 / 实测；转角误差按比例修正 `TRACK_WIDTH_MM` |
+| 8 | `chassis_debug` | 直行 1000 mm、原地转 90°×4 | 用卷尺量并校准轮径（AT8236轮径配置采用3位定点格式）；转角误差按比例修正 `TRACK_WIDTH_MM` |
+| 2a | CMake `EncoderDir` preset | **不驱动电机**，只发 `$pwm:0` 释放轮子；手推整车向车头约 20 cm | 四轮 raw 方向与当前 `feedback_invert_mask` 是否一致；打印建议 mask，见 §5.4 |
+| 2b | CMake `WheelProbe` preset | **必须架空**；M1→M4 逐轮小 PWM 正/反短脉冲 | 打印每路正/反 PWM 的计数变化，判断 A/B 相序是否与驱动方向一致，见 §5.5 |
+| 8a | CMake `Debug20cm` preset | 等反馈与倒计时后自动前进200mm一次 | 见 §5.3。会动；仅经现场安全验收后使用 |
 | 9 | `script_debug` | 按启动键后跑最小脚本 | 确认按键、舵机、底盘联动正常 |
 | 10 | `DEBUG_VISION_ENABLE=1` + 场景 | 蓝牙在线调参 | 见 §6 |
+
+### 5.3 Debug20cm：一次性编码器里程验证（实车会动）
+
+> **当前故障隔离状态**：旧版实车曾出现动作超时后车轮仍持续转动，操作员已断电。当前仅进行离线修补与回归；没有完成实车停车验收，不应重新运行旧镜像。既有 HEX/BIN 可能早于本次 ELF，不能用相同文件名认定版本一致。软件停车帧不等于已物理停稳，PB12 不是硬件断电急停。
+
+此专用构建只在 `Debug20cm` preset 显式开启 `chassis_20cm_debug`；普通 Debug/Match 不会自动运动，且编译层互斥拒绝与其它自检层共存、拒绝 Match。启动后先 HOLD，要求 AT8236 四轮累计计数（MAll）在5秒总窗口内有效并连续稳定500ms，再倒计时3秒，随后只调用一次 `ChassisMotion_MoveStraight(200mm, 60mm/s, 8000ms)`。真实 `CMOTION_RUN` 会映射为状态机运行态；到 `CMOTION_DONE` 立即 HOLD 并结束。等待超时、反馈过期、800ms任一轮计数不动、运动超时/异常、启动失败或急停软件锁存均 HOLD、报告失败原因/里程/时间且不重试。PB12 按下通过主循环轮询触发软件中止；PB12 **不是独立硬件急停**。串口 USART1 为 115200 ASCII；此镜像关闭 DEBUG_VISION，不依赖蓝牙心跳，也不启用 btdbg 远程驱动。
+
+```bash
+cmake --preset Debug20cm
+cmake --build --preset Debug20cm
+# 固件：build/Debug20cm/Example_Car.elf
+```
+
+host状态机测试（不接硬件、不生成/烧写固件）:
+
+```bash
+gcc -Wall -Wextra -Werror -std=c11 -I User/APP User/APP/debug_chassis_20cm.c tests/host/test_debug_chassis_20cm.c -o /tmp/test_debug_chassis_20cm && /tmp/test_debug_chassis_20cm
+```
+
+**安全要求：**上电/复位会再次运行一次；移除升降/铲斗负载或确认其安全，不要在车下工作。需留足直行空间并防护轮胎与夹点；PB12 仅是软件轮询中止，必须另备经过验证的硬件急停/断电措施，先架空车轮确认硬件急停响应，再谨慎平地验收。运行期间勿向调试串口发送控制命令。读到的200mm是编码器估距，不保证轮胎实际移动200mm；请用卷尺复核。此更改的本地编译/host模拟结果不构成实车验收，本次未连接、未运动、未烧录。
+
+### 5.4 EncoderDir：逐轮编码器方向标定（不驱动电机）
+
+此构建只读驱动板 `MAll` 累计计数；上电后发一次 `$pwm:0`（并在失败时重试）退出速度闭环、让四个轮子能用手转动。**固件不会输出任何非零电机指令**，也不运行 `Chassis_Task`（禁用态下它会周期补发 `$spd:0` 重新抱闸）。
+
+操作：把**整车向车头（铲斗方向）**推约 20 cm，或逐个轮子向车头方向转。等待约 1 s，USART1 打印每个逻辑轮的：
+
+- `delta`：该物理通道自基准以来的原始计数变化；
+- `raw`：`FWD` 表示计数增大、`REV` 表示计数减小；
+- 判定：`PASS` / `NEEDS-INVERT` / `BOTH-DIR(retest)` / `NOT-MOVED`；
+- 推荐的 `feedback_invert_mask`（与当前值对比）。
+
+判据：某轮前进时 raw 计数减小，就把对应逻辑轮的 `feedback_invert_mask` 置位；全部 `PASS` 且建议值等于当前值才算通过。结果只说明**方向符号**，不校验线数/减速比/轮径。若推车方向相反，结论会整体翻转，必须按车头方向重推。
+
+```bash
+cmake --preset EncoderDir
+cmake --build --preset EncoderDir
+# 固件：build/EncoderDir/Example_Car.elf；USART1 115200 ASCII
+```
+
+> 若四轮全部 `NOT-MOVED` 或没有 `MAll`：先查驱动板 **5V/GND 是否接好**（手册接线表明确 5V 必须连接）、A/B 相线、USART2 收发交叉，再怀疑软件。
+
+### 5.5 WheelProbe：M1~M4 转向 + 编码器 A/B 相序（轮子会转！）
+
+**必须把整车架空，车轮离地，人不要站在轮子运动范围内。** 此构建会在拿到有效 `MAll` 后等 5 s，然后按 M1→M4 顺序，每路先正转再反转，用小 PWM 从 100 逐级加到 2000（每级 250 ms），一旦检测到编码器计数变化立即 `$pwm:0`，等计数完全静止后再测下一方向。全程开环 `$pwm`，不使用 `$spd` 闭环。
+
+判定依据（驱动板串口不暴露 A/B 原始电平，只能这样推断）：
+
+| 现象 | 结论 |
+|---|---|
+| 正 PWM 计数增大、负 PWM 计数减小 | `OK`：A/B 相序与驱动方向一致 |
+| 正 PWM 计数减小、负 PWM 计数增大 | `REVERSED`：该路 A/B 接反（或电机 M+/M- 反接） |
+| 两个方向同号/数值异常 | `INCONSISTENT`：可能丢脉冲、双计数或机械打滑，重测 |
+| 两个方向都不动 | `NO-DATA`：查 5V/GND、A/B、电机功率、轮子是否卡死 |
+
+`REVERSED` **必须改硬件**（交换该路 A/B 或 M+/M-）。`feedback_invert_mask` 只修正主控里程计符号，**不能**修正驱动板内部速度环的反馈极性；AB 反接时闭环 `$spd` 会形成正反馈，正是“越跑越快/超时不停”的一类风险。
+
+```bash
+cmake --preset WheelProbe
+cmake --build --preset WheelProbe
+# 固件：build/WheelProbe/Example_Car.elf；USART1 115200 ASCII
+```
+
+输出示例：
+
+```
+[wp] M1 dir=+ pwm=200 d=+320; coast
+[wp] M1 dir=- pwm=-200 d=-310; coast
+...
+[wp] M1(RF) +pwm=200 d=320 / -pwm=-200 d=-310 => OK
+```
+
+测完四轮后不会自动重跑；断电重上电才重新开始。中止方式：**在 USART1 串口里发送任意一个字符**（不依赖 PB12；本车当前没有实体 PB12）。PB12 引脚即使显示已配置，也只是 GPIO 上拉输入，**不是硬件急停**。
+
+启动时还会做下行链路自检：打印 USART2 的 `CR1`（TE/RE）、`gState`、PA2/PA3 配置，并发一次 `$read_vol` 电池查询等回复。速度/PWM 指令没有 ACK，`tx_ok` 只代表本机发出；**没有查询回复就说明 MCU→驱动板方向不通**（查 PA2→板 RX2、GND 共地、板供电），此时后面的运动结果不能当相序结论。
+
+`$pwm:0` 停不下来时，STOP 阶段最多等 1.5 s 就带警告继续测下一方向，不会一个方向卡死。
 
 ### 5.1 关键调参位置速查
 
@@ -353,7 +433,7 @@ cmake --preset Release && cmake --build --preset Release
 它额外等待 600ms boot 窗口，按 `mtype → mline → mphase → wdiameter → deadzone`
 各提交一次，逐项等 UART 空闲（最多 100ms）且写后延时 100ms；任一提交失败即停止后续配置。
 取值来自现有 `board_cfg`：当前为 **2 / 11 / 103 / 60 / 1600**；
-`mphase` 是**减速比**，不是电机方向/相序。轮径用四舍五入的正整数帧 `$wdiameter:60#`。
+`mphase` 是**减速比**，不是电机方向/相序。轮径使用3位定点毫米值，例如60.000mm编码为 `$wdiameter:60000#`；不要按旧文档的整数毫米帧配置。
 正常镜像不会新增这些 Flash 写入，原有显式 `BTDBG_BOARD_RESET` 入口保持独立，禁止自动恢复出厂。
 
 ```bash
@@ -393,9 +473,7 @@ UART 接受提交不代表驱动板已应答或写 Flash 成功，不能仅凭�
 
 ## 10. 未决问题（需要你/队伍确认或实测）
 
-1. **PB12 / PC13 的 CubeMX 配置**（§3）—— 不做则比赛固件直接进 `APP_FAULT`。
-   固件会检测 PB12 的 `CRH[19:16]`：若不是上拉输入（0b1000/0b1010）就判为未配置，
-   避免悬空引脚随机读数把车放出去。
+1. **PB12 / PC13 的实物核验**（§3）—— 当前 `.ioc` 与生成代码已配置这两个引脚；上车前仍需确认所烧镜像来自该配置，并实测 PB12 接线、上拉与按下逻辑。PB12 只是启动键/软件中止输入，不是独立硬件急停。
 2. **升降行程**：现有 `elevating.c` 软限位 200 mm，是否与实际丝杆一致？
    若换了 >262 mm 的丝杆，L2 方案可启用（每块多 5 分）。
 3. **舵机四姿态角**（`BUCKET_ANG_*`）目前是估计值，必须实测后回填。

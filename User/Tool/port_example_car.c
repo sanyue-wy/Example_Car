@@ -77,9 +77,35 @@ void PortExampleCar_GetLastMotorCmd(uint8_t *id, uint8_t *mode, float *target)
 static uint8_t port_ensure_chassis_enabled(void);
 #endif
 
-/* 0x32 单轮测试进行中: 此时必须**停掉** Chassis_Task 的周期下发, 否则它每 5ms
- * 发的 $spd:0 会把单轮指令覆盖掉(单轮是绕过底盘层直发驱动板的). */
+/* 外控只抑制 Chassis 的普通周期输出, Task 的反馈/里程/停车必须继续运行。 */
 static uint8_t s_single_wheel_active = 0u;
+#if (DEBUG_VISION_ENABLE == 1)
+static int16_t s_single_targets[AT8236_MOTOR_NUM];
+static uint8_t s_single_mode;
+static uint32_t s_single_last_tx_ms;
+static uint8_t s_pid_dirty;
+static uint8_t s_pid_recovering;
+static uint8_t s_pid_hold_requested;
+static uint32_t s_pid_edit_ms;
+static uint32_t s_pid_sent_ms;
+static uint8_t s_upload_retry_pending;
+static uint8_t s_upload_attempted;
+static uint32_t s_upload_last_ms;
+#define PORT_TOTAL_FRESH_MS 300u
+#define PORT_PID_QUIET_MS 100u
+#define PORT_PID_BOOT_MS 600u
+
+static uint8_t port_pid_pending(void)
+{
+    return (uint8_t)(s_pid_dirty || s_pid_recovering);
+}
+
+static uint8_t port_board_ready(uint32_t now)
+{
+    return (uint8_t)(!port_pid_pending() &&
+        AT8236_HasFreshTotals(App_GetBoard(), now, PORT_TOTAL_FRESH_MS));
+}
+#endif
 
 bool PortExampleCar_SingleWheelActive(void)
 {
@@ -89,6 +115,8 @@ bool PortExampleCar_SingleWheelActive(void)
 /* 硬件停机: 非阻塞, 用于故障/显式急停/watchdog. */
 static void port_hw_stop(void)
 {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     ChassisMotion_Hold();          /* 底盘立即 hold */
     DC_Motor_EmergencyStopAll();   /* 全部执行器紧急停止并锁存 */
     Lift_Stop();                   /* 升降输出 0 */
@@ -99,18 +127,22 @@ static void port_hw_stop(void)
     s_motion_is_cmotion = 0u;
 
     /* hold_pending 由 5ms Chassis_Task 独占发送, BUSY 时保留到下一拍重试。 */
+    __set_PRIMASK(primask);
 }
 
 #if (DEBUG_VISION_ENABLE == 1)
 /* 普通动作超时停车: 停止各运动模块, 但不锁存全车急停故障. */
 static void port_soft_stop(void)
 {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     ChassisMotion_Hold();          /* 无斜坡, 可靠排入下一拍零速; 不锁存急停 */
     Lift_Stop();
     s_single_wheel_active = 0u;
     s_motion_active = 0u;
     s_motion_is_chassis = 0u;
     s_motion_is_cmotion = 0u;
+    __set_PRIMASK(primask);
 }
 #endif
 
@@ -214,68 +246,78 @@ static uint8_t port_on_estop(void)
 static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
                                   float target, uint16_t timeout_ms)
 {
-    /* 记录"当前被控电机", 供 0x11 波形通道跟随(协议 §4) */
-    s_last_motor_id     = motor_id;
-    s_last_motor_mode   = mode;
-    s_last_motor_target = target;
-
     if (motor_id <= 3u)
     {
         struct AT8236_Object *board = App_GetBoard();
         int16_t arr[AT8236_MOTOR_NUM];
         uint8_t phys;
 
-        if (board == NULL) { return BTDBG_E_STATE; }
-
         memset(arr, 0, sizeof(arr));
         phys = s_wheel_map[motor_id];   /* 逻辑轮 -> 物理通道 */
 
-        switch (mode)
+        if ((mode == 0u) || (((mode == 1u) || (mode == 3u)) && target == 0.0f))
         {
-        case 0u:   /* 停: 同样走 pending, 不把 BUSY 当作已停车 */
-            ChassisMotion_Hold();
-            s_single_wheel_active = 0u;      /* 退出单轮模式, 底盘节拍恢复 */
-            s_motion_active = 0u;
-            s_motion_is_chassis = 0u;
-            s_motion_is_cmotion = 0u;
+            port_soft_stop(); /* 不依赖 ready; 所有停车统一 pending HOLD */
             BtDbg_NotifyMotionDone();
             return BTDBG_OK;
-
-        case 1u:   /* 速度 mm/s */
+        }
+        if (board == NULL) { return BTDBG_E_STATE; }
+        switch (mode)
+        {
+        case 1u:
             if ((target < -PORT_WHEEL_SPEED_MAX_MMS) ||
-                (target >  PORT_WHEEL_SPEED_MAX_MMS))
-            {
-                return BTDBG_E_RANGE;
-            }
-            if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
-            s_single_wheel_active = 1u;        /* 底盘节拍停发, 否则 $spd:0 会覆盖本指令 */
-            /* 驱动板 $spd 的符号与 $pwm 相反(底盘层用 CHASSIS_INVERT_MASK 补偿了),
-             * 单轮直发不经过底盘层, 这里单独取反. 实测: 命令 +100 时实测 -151. */
-            arr[phys] = (int16_t)(-target);
-            (void)AT8236_SetSpeedArray(board, arr);
-            port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u, 0u);
-            return BTDBG_OK;
-
-        case 3u:   /* 开环 -100..100 % */
+                (target > PORT_WHEEL_SPEED_MAX_MMS)) { return BTDBG_E_RANGE; }
+            arr[phys] = (int16_t)(-target); /* 实车速度模式符号归一化 */
+            break;
+        case 3u:
             if ((target < -PORT_OPENLOOP_PCT_MAX) ||
-                (target >  PORT_OPENLOOP_PCT_MAX))
-            {
-                return BTDBG_E_RANGE;
-            }
-            if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
-            s_single_wheel_active = 1u;        /* 同上 */
+                (target > PORT_OPENLOOP_PCT_MAX)) { return BTDBG_E_RANGE; }
             arr[phys] = (int16_t)(target * PORT_AT8236_PWM_SCALE);
-            (void)AT8236_SetPwmArray(board, arr);
-            port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u, 0u);
-            return BTDBG_OK;
-
-        case 2u:   /* 差速底盘轮无位置环 */
-        default:
-            return BTDBG_E_RANGE;
+            break;
+        default: return BTDBG_E_RANGE;
+        }
+        {
+            uint32_t primask = __get_PRIMASK();
+            uint8_t result;
+            const Chassis_Object *chassis;
+            __disable_irq();
+            chassis = App_GetChassis();
+            if (DC_Motor_IsEmergencyStopped()) { result = BTDBG_E_STATE; }
+            else if (port_pid_pending() || ChassisMotion_GetState() == CMOTION_RUN ||
+                     (chassis != NULL && (chassis->hold_pending || chassis->coast_pending)))
+            { result = BTDBG_E_BUSY; }
+            else if (!port_board_ready(HAL_GetTick())) { result = BTDBG_E_STATE; }
+            else
+            {
+                result = (mode == 1u) ? AT8236_SetSpeedArray(board, arr) :
+                                       AT8236_SetPwmArray(board, arr);
+                if (result == 0u)
+                {
+                    DC_Motor_Enable(DC_MOTOR_FL, true);
+                    Chassis_SetExternalControl((Chassis_Object *)chassis, 1u);
+                    memcpy(s_single_targets, arr, sizeof(arr));
+                    s_single_mode = mode;
+                    s_single_last_tx_ms = HAL_GetTick();
+                    s_single_wheel_active = 1u;
+                    s_last_motor_id = motor_id;
+                    s_last_motor_mode = mode;
+                    s_last_motor_target = target;
+                    port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u, 0u);
+                    /* timeout=0 仅关闭 deadline, 不关闭反馈守卫/外控跟踪。 */
+                    s_motion_active = 1u;
+                    s_motion_is_chassis = 1u;
+                }
+                else { result = (result == AT8236_ERR_BUSY) ? BTDBG_E_BUSY : BTDBG_E_STATE; }
+            }
+            __set_PRIMASK(primask);
+            return result;
         }
     }
     else if (motor_id == PORT_LIFT_ID)
     {
+        s_last_motor_id = motor_id;
+        s_last_motor_mode = mode;
+        s_last_motor_target = target;
         switch (mode)
         {
         case 0u:   /* 停 */
@@ -360,42 +402,43 @@ static uint8_t port_on_chassis_move(uint8_t mode, float value,
 
     switch (mode)
     {
-    case 0u:   /* 停 (解除 wdg_armed) */
-        ChassisMotion_Stop();
-        s_motion_active = 0u;
-        s_motion_is_chassis = 0u;
-        s_motion_is_cmotion = 0u;
+    case 0u:   /* 停车不需要 ready, 且不允许旧单轮目标复活 */
+        port_soft_stop();
         BtDbg_NotifyMotionDone();
         return BTDBG_OK;
 
     case 1u:   /* 前后 mm */
-    {
-        uint8_t rc;
-
-        if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
-        rc = port_map_cmotion_result(
-            ChassisMotion_MoveStraight(value, spd, (uint32_t)timeout_ms));
-        /* 端口级兜底: 即使运动层因里程计异常永远判不到位, 到 timeout 也强制停车 */
-        if (rc == BTDBG_OK)
-        {
-            s_single_wheel_active = 0u;
-            port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u, 1u);
-        }
-        return rc;
-    }
-
     case 2u:   /* 原地转 deg */
     {
         uint8_t rc;
-
-        if (!port_ensure_chassis_enabled()) { return BTDBG_E_STATE; }  /* 急停锁存 */
-        rc = port_map_cmotion_result(
-            ChassisMotion_Turn(value, spd, (uint32_t)timeout_ms));
-        if (rc == BTDBG_OK)
+        uint32_t primask = __get_PRIMASK();
+        const Chassis_Object *chassis;
+        __disable_irq();
+        chassis = App_GetChassis();
+        if (DC_Motor_IsEmergencyStopped()) { rc = BTDBG_E_STATE; }
+        else if (s_single_wheel_active)
         {
-            s_single_wheel_active = 0u;
-            port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u, 1u);
+            port_soft_stop(); /* 模式切换先确保 HOLD, 上位机收到 BUSY 后重试 */
+            rc = BTDBG_E_BUSY;
         }
+        else if (port_pid_pending() ||
+                 (chassis != NULL && (chassis->hold_pending || chassis->coast_pending)))
+        { rc = BTDBG_E_BUSY; }
+        else if (!port_board_ready(HAL_GetTick())) { rc = BTDBG_E_STATE; }
+        else if (!port_ensure_chassis_enabled()) { rc = BTDBG_E_STATE; }
+        else
+        {
+            rc = port_map_cmotion_result((mode == 1u) ?
+                ChassisMotion_MoveStraight(value, spd, (uint32_t)timeout_ms) :
+                ChassisMotion_Turn(value, spd, (uint32_t)timeout_ms));
+            if (rc == BTDBG_OK)
+            {
+                s_single_wheel_active = 0u;
+                Chassis_SetExternalControl((Chassis_Object *)chassis, 0u);
+                port_arm_motion_timeout(HAL_GetTick(), timeout_ms, 1u, 1u);
+            }
+        }
+        __set_PRIMASK(primask);
         return rc;
     }
 
@@ -524,44 +567,64 @@ static void port_apply_lift_gains(void)
     Lift_SetSpeedGains(g_ec_lift_spd_kp, g_ec_lift_spd_ki, g_ec_lift_spd_kd);
 }
 
-/* 底盘四轮速度环在 AT8236 驱动板内部. 下发 $mpid 会让板子重启一次并清掉上报开关,
- * 所以这里只置一个"稍后补发上报开关"的标记, 由主循环延时补发. */
-static uint32_t s_reupload_at_ms = 0u;      /* PID 重启补发 deadline, 允许回绕为 0 */
-static uint8_t s_reupload_pending = 0u;
-static uint32_t s_last_upload_ms = 0u;      /* 离线恢复提交之间至少 2s */
-
-static void port_retry_upload(uint32_t now)
+/* PID SET 的 ACK 只承认 RAM 期望值。dirty 合并静默窗口, UART 成功后不重复写 Flash;
+ * recovering 必须等 boot + upload + 新有效 MAll, 不是板端 Flash ACK 的证明。 */
+static void port_service_board(uint32_t now)
 {
     AT8236_Object *board = App_GetBoard();
     const Chassis_Object *ch = App_GetChassis();
-    uint32_t primask;
-
-    if (board == NULL) { return; }
-    if (s_reupload_pending != 0u)
-    {
-        /* 普通离线恢复也不能抢在 PID 重启窗口结束前提交。 */
-        if ((int32_t)(now - s_reupload_at_ms) < 0) { return; }
-    }
-    else if ((uint32_t)(now - s_last_upload_ms) < 2000u ||
-             AT8236_IsOnline(board, now, 2000u) != 0u)
-    {
-        return;
-    }
-
-    /* 最后一次检查与提交放在同一短临界区, 不抢 pending STOP 或运行中的动作。
-     * SetUpload 是定长手工帧, Submit 只拷贝 + 启动 IT, 不在此格式化/等待。 */
-    primask = __get_PRIMASK();
+    uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    if (!s_motion_active && !s_single_wheel_active &&
-        (ch == NULL || (ch->hold_pending == 0u && ch->coast_pending == 0u)) &&
-        UART_Port_TxBusy(&board->uart) == 0u)
+    if (board == NULL) { goto out; }
+    if (s_pid_recovering &&
+        (uint32_t)(now - s_pid_sent_ms) >= PORT_PID_BOOT_MS &&
+        !s_upload_retry_pending &&
+        (int32_t)(board->last_total_rx_ms - s_pid_sent_ms) >= (int32_t)PORT_PID_BOOT_MS &&
+        (int32_t)(board->last_total_rx_ms - now) <= 0 &&
+        AT8236_HasFreshTotals(board, now, PORT_TOTAL_FRESH_MS))
     {
-        if (AT8236_SetUpload(board, 1u, 0u, 1u) == 0u)
+        s_pid_recovering = 0u;
+    }
+    /* 在整个判定和最终提交期间屏蔽 ISR, pending 停车绝不被配置或上报抢占。 */
+    if (s_motion_active || s_single_wheel_active || ChassisMotion_GetState() == CMOTION_RUN ||
+        (ch != NULL && (ch->hold_pending || ch->coast_pending))) { goto out; }
+    if (s_pid_dirty && !s_pid_recovering &&
+        (uint32_t)(now - s_pid_edit_ms) >= PORT_PID_QUIET_MS)
+    {
+        if (!s_pid_hold_requested)
         {
-            s_reupload_pending = 0u; /* BUSY/失败时留待下轮, 不丢 PID 重启恢复请求。 */
-            s_last_upload_ms = now;
+            ChassisMotion_Hold();
+            s_pid_hold_requested = 1u;
+            goto out; /* 至少给 Task 一拍落实 HOLD */
+        }
+        if (!UART_Port_TxBusy(&board->uart) &&
+            AT8236_ConfigPID(board, g_ec_chassis_spd_kp,
+                            g_ec_chassis_spd_ki, g_ec_chassis_spd_kd) == 0u)
+        {
+            s_pid_dirty = 0u;
+            s_pid_hold_requested = 0u;
+            s_pid_recovering = 1u;
+            s_pid_sent_ms = now;
+            s_upload_retry_pending = 1u;
         }
     }
+    if (s_pid_recovering && (uint32_t)(now - s_pid_sent_ms) < PORT_PID_BOOT_MS)
+    { goto out; }
+    if (!s_upload_retry_pending)
+    {
+        if (AT8236_HasFreshTotals(board, now, PORT_TOTAL_FRESH_MS) ||
+            (s_upload_attempted && (uint32_t)(now - s_upload_last_ms) < 2000u))
+        { goto out; }
+    }
+    if (!UART_Port_TxBusy(&board->uart) && AT8236_SetUpload(board, 1u, 0u, 1u) == 0u)
+    {
+        s_upload_retry_pending = 0u; /* BUSY/失败保留重试, 成功不是 ready */
+        s_upload_attempted = 1u;
+        s_upload_last_ms = now;
+    }
+out:
+    g_ec_pid_pending = port_pid_pending();
+    g_ec_bd_ready = port_board_ready(now);
     __set_PRIMASK(primask);
 }
 
@@ -583,15 +646,13 @@ static uint8_t port_ensure_chassis_enabled(void)
 
 static void port_apply_chassis_gains(void)
 {
-    AT8236_Object *board = App_GetBoard();
-
-    if (board == NULL) { return; }
-    if (AT8236_ConfigPID(board, g_ec_chassis_spd_kp,
-                         g_ec_chassis_spd_ki, g_ec_chassis_spd_kd) == 0u)
-    {
-        s_reupload_at_ms = HAL_GetTick() + 600u;   /* 等板子重启完 */
-        s_reupload_pending = 1u;
-    }
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    s_pid_dirty = 1u;
+    s_pid_edit_ms = HAL_GetTick();
+    g_ec_pid_pending = 1u;
+    g_ec_bd_ready = 0u;
+    __set_PRIMASK(primask);
 }
 
 static void port_on_param_changed(const btdbg_param_t *p)
@@ -663,9 +724,12 @@ void PortExampleCar_Init(void)
      * 电气铁律: USART1 同一时刻只能接 "有线 USB-TTL" 或 "蓝牙模块" 之一. */
     uart1_port.on_rx = PortExampleCar_RxBytes;
 
-    s_reupload_at_ms = 0u;
-    s_reupload_pending = 0u;
-    s_last_upload_ms = HAL_GetTick();
+    s_pid_dirty = s_pid_recovering = s_pid_hold_requested = 0u;
+    s_upload_retry_pending = s_upload_attempted = 0u;
+    s_upload_last_ms = 0u;
+    s_single_wheel_active = 0u;
+    g_ec_pid_pending = 0u;
+    g_ec_bd_ready = port_board_ready(HAL_GetTick());
     s_core_inited = 1u;
 }
 
@@ -684,6 +748,31 @@ static void port_motion_timeout(void)
     port_soft_stop();
     BtDbg_SetState(BTDBG_ST_IDLE, BTDBG_R_MOTION_TIMEOUT);
     BtDbg_NotifyMotionDone();
+}
+
+static void port_retry_single(uint32_t now)
+{
+    uint32_t primask = __get_PRIMASK();
+    const Chassis_Object *ch;
+    __disable_irq();
+    ch = App_GetChassis();
+    if (s_single_wheel_active)
+    {
+        if (DC_Motor_IsEmergencyStopped() || ch == NULL || !ch->enabled ||
+            !ch->external_control || ch->hold_pending || ch->coast_pending)
+        {
+            port_soft_stop(); /* 不允许 Hold/disable 后保存的目标再次发送 */
+        }
+        else if ((uint32_t)(now - s_single_last_tx_ms) >= 50u)
+        {
+            uint8_t rc = (s_single_mode == 1u) ?
+                AT8236_SetSpeedArray(App_GetBoard(), s_single_targets) :
+                AT8236_SetPwmArray(App_GetBoard(), s_single_targets);
+            if (rc == 0u) { s_single_last_tx_ms = now; }
+            /* BUSY/错误保留最新目标, 下轮重试, 停车始终优先。 */
+        }
+    }
+    __set_PRIMASK(primask);
 }
 
 void PortExampleCar_Run(uint32_t now)
@@ -744,7 +833,8 @@ void PortExampleCar_Run(uint32_t now)
 
     PortExampleCar_TelemetryTick(now);
     port_fb_guard(now);           /* 先处理故障/停车请求, 上报恢复不能抢 STOP。 */
-    port_retry_upload(now);       /* PID 重启补发 + 离线 >2s 的节流恢复, 从不 flash_reset。 */
+    port_retry_single(now);
+    port_service_board(now);       /* PID 重启补发 + 离线 >2s 的节流恢复, 从不 flash_reset。 */
 }
 
 #else  /* DEBUG_VISION_ENABLE == 0: 核心接入整体编译为空 */

@@ -67,7 +67,14 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${USER_APP_DIR}/app_log.c
     ${USER_APP_DIR}/task_it.c
     ${USER_APP_DIR}/debug.c
+    ${USER_APP_DIR}/debug_chassis_20cm.c
+    ${USER_APP_DIR}/debug_encoder_dir.c
+    ${USER_APP_DIR}/debug_wheel_probe.c
+    ${USER_APP_DIR}/debug_stop_guard.c
+    ${USER_APP_DIR}/debug_serial_gate.c
+    ${USER_APP_DIR}/debug_speed_probe.c
     ${USER_APP_DIR}/debug_vision.c
+    ${USER_APP_DIR}/fault_dump.c
 
     # ---- Middleware: 驱动 ----
     ${USER_MIDDLE_DIR}/Driver/TIM/drv_tim.c
@@ -135,6 +142,33 @@ if(DEFINED BTDBG_RUN_MODE)
 endif()
 if(BTDBG_FORCE_VISION)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DEBUG_VISION_ENABLE=1)
+endif()
+if(BTDBG_CHASSIS_20CM_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE chassis_20cm_debug=1)
+endif()
+# 逐轮编码器方向标定: 只读 MAll, 只发 $pwm:0 释放轮子, 不驱动电机.
+if(BTDBG_ENCODER_DIR_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE encoder_dir_debug=1)
+endif()
+# M1~M4 逐轮转向 + A/B 相序: 开环 $pwm 短脉冲, 会动, 必须架空.
+if(BTDBG_WHEEL_PROBE_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE wheel_probe_debug=1)
+endif()
+# SpeedDir 暂改为只停车恢复: 持续 $pwm:0, 不再自动运行闭环测试.
+if(BTDBG_SPEED_DIR_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE speed_dir_debug=1)
+endif()
+# 整车定距: 串口 'G' 启动, 默认 100mm/50mm/s, 会真的开动.
+if(BTDBG_CHASSIS_DIST_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE chassis_dist_debug=1)
+endif()
+# One-shot M1 closed-loop probe: physical PB12 arm, -50mm/s for at most 250ms.
+if(BTDBG_SINGLE_MOTOR_SAFE_PROBE)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+        single_motor_debug=1
+        motor1_test=1
+        single_motor_safe_probe=1
+    )
 endif()
 # 临时诊断: 上电后每秒往 USART1 发一串 ASCII 信标, 用于单独判断 MCU->模块 方向.
 # 正常构建不定义; 仅排查链路时 -DBTDBG_BOOT_BEACON=1.

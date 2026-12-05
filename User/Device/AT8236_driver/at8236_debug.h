@@ -20,8 +20,9 @@ extern "C" {
  *   2. 编译选项里加 -Dat8236_debug=1, 同样需要自行调用上面两个函数。
  *
  * 与 bt_vision_debug 互斥: 两者都占用 USART2。
- * 本工程 USART2(PA2/PA3) 必须先在 CubeMX 中打开 RX/TX DMA, 否则 drv_uart
- * 无法启动接收, 自检会在第一步打印失败原因。
+ * 本工程 USART2(PA2/PA3) 必须先在 CubeMX 中打开 USART2_RX DMA(DMA1 Ch6);
+ * TX 走中断发送, 不需要 TX DMA。缺 RX DMA 时 drv_uart 退回中断接收,
+ * 帧边界在高负载下更容易粘连, 自检会在第一步提示。
  */
 #ifndef at8236_debug
 #define at8236_debug 0

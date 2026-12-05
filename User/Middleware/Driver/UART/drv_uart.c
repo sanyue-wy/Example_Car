@@ -248,8 +248,9 @@ static UART_PortObject *UART_Port_FindByHandle(UART_HandleTypeDef *huart)
   * @brief  重新武装接收
   * @param  port 端口对象
   * @retval HAL 状态
-  * @note   有 RX DMA 句柄就走 DMA, 否则退回中断接收(本工程 USART1 未配 DMA);
-  *         两种模式都由 HAL_UARTEx_RxEventCallback 回调, 上层无感
+  * @note   有 RX DMA 句柄就走 DMA(USART2 驱动板), 否则退回中断接收(USART1 未配 DMA);
+  *         两种模式都由 HAL_UARTEx_RxEventCallback 回调, 上层无感。
+  *         DMA 必须是 NORMAL 模式: 每次空闲/收满后由回调重新武装, 缓冲不会被改写
   */
 static HAL_StatusTypeDef UART_Port_StartReceive(UART_PortObject *port)
 {
@@ -269,7 +270,7 @@ static HAL_StatusTypeDef UART_Port_StartReceive(UART_PortObject *port)
   */
 void Driver_UART1_Init(void)
 {
-  if (UART_Port_Init(&uart1_port, &huart1, "USART1", NULL,
+  if (UART_Port_Init(&uart1_port, &huart1, "USART1", NULL, NULL,
                      UART1_RxBuffer, (uint16_t)sizeof(UART1_RxBuffer)) != 0)
   {
     Error_Handler();
@@ -316,7 +317,8 @@ bool DrvUart1_WriteTextAsync(const uint8_t *text, uint16_t len)
   * @note   启动接收放在登记之后, 中断一旦触发回调就能拿到完整对象
   */
 uint8_t UART_Port_Init(UART_PortObject *port, UART_HandleTypeDef *huart, const char *name,
-                       UART_RxCallback_t on_rx, uint8_t *rx_buffer, uint16_t rx_buffer_size)
+                       UART_RxCallback_t on_rx, UART_ErrorCallback_t on_error,
+                       uint8_t *rx_buffer, uint16_t rx_buffer_size)
 {
   uint8_t i;
 
@@ -329,6 +331,7 @@ uint8_t UART_Port_Init(UART_PortObject *port, UART_HandleTypeDef *huart, const c
   port->name = name;
   port->huart = huart;
   port->on_rx = on_rx;
+  port->on_error = on_error;
   port->rx_buffer = rx_buffer;
   port->rx_buffer_size = rx_buffer_size;
   port->periodic_tx_data = NULL;
@@ -367,7 +370,8 @@ uint8_t UART_Port_Init(UART_PortObject *port, UART_HandleTypeDef *huart, const c
 }
 
 /**
-  * @brief  异步发送一帧数据(USART1 走统一发送环; 其余端口中断发送, 严禁 DMA)
+  * @brief  异步发送一帧数据(USART1 走统一发送环; 其余端口用 TXE/TC 中断发送)
+  * @note   USART2 只配了 RX DMA, TX 保持中断发送; 发送缓冲在 TC 前不可覆盖
   * @param  port   端口对象
   * @param  data   数据指针(USART1 入环即拷贝, 返回后可释放)
   * @param  length 长度
@@ -548,7 +552,12 @@ void UART_Port_Tick(void)
 
 /**
   * @brief  HAL 库 UART 空闲/DMA 接收事件回调(覆盖 HAL 弱定义)
-  * @note   驱动在业务回调返回后重新武装接收, 保证缓冲区在回调期间不被覆写
+  * @note   驱动在业务回调返回后重新武装接收, 保证缓冲区在回调期间不被覆写。
+  *
+  *         DMA(NORMAL)下 HAL 还会在缓冲区半满时以 HT 事件回调一次, 此时接收
+  *         仍在进行(RxState 仍为 BUSY_RX): 若在这里重新武装会直接 HAL_BUSY,
+  *         而随后的 TC/空闲事件又会从缓冲区起始处把同一段数据再报一遍。
+  *         因此 HT 只计数、不消费、不重新武装, 统一由 IDLE/TC 整段消费。
   */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
@@ -560,6 +569,13 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
   }
 
   port->stats.rx_count++;
+
+  /* 半满事件: 数据留在缓冲前半段, 等 IDLE/TC 从头整段上报 */
+  if (HAL_UARTEx_GetRxEventType(huart) == HAL_UART_RXEVENT_HT)
+  {
+    return;
+  }
+
   if (port->on_rx != NULL)
   {
     /*传实际收到的 Size, 修正参考实现二误传缓冲区总长度的缺陷 */
@@ -587,6 +603,11 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
   }
 
   port->stats.err_count++;
+  if (port->on_error != NULL)
+  {
+    /* Tell protocol parsers to discard any partial frame before RX is re-armed. */
+    port->on_error(port);
+  }
   HAL_UART_AbortReceive(huart);
   if (UART_Port_StartReceive(port) != HAL_OK)
   {

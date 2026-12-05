@@ -8,6 +8,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "at8236.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -30,7 +31,7 @@
   *    只写本对象的整字变量, 任务侧读到的值不会撕裂;
   * 3. 运行指令($spd/$pwm)没有应答, 配置指令才有 "<指令>OK" 回显, 所以
   *    ack_frames 只统计已知配置指令的回显, 数据帧按前缀分类计数;
-  * 4. 发送用单缓冲 + DMA: 上一帧未发完直接返回 BUSY 而不覆盖缓冲 —— 驱动板
+  * 4. 发送用单缓冲 + 中断发送: 上一帧未发完直接返回 BUSY 而不覆盖缓冲 —— 驱动板
   *    指令最长 30 字节(@115200 约 2.6ms), 正常 10ms 周期调用不会碰到;
   * 5. 可选指令看门狗: Task 仍在跑但业务层忘了刷新速度时, 超时自动停车,
   *    解决 $spd 保持型指令"发一次就一直转"的问题。
@@ -46,6 +47,7 @@ static const char *const s_ack_names[AT8236_ACK_NAME_COUNT] =
 /* Private function declarations ---------------------------------------------*/
 
 static void    AT8236_RxCallback(UART_PortObject *port, uint8_t *data, uint16_t size);
+static void    AT8236_ErrorCallback(UART_PortObject *port);
 static void    AT8236_FeedByte(AT8236_Object *dev, uint8_t byte);
 static void    AT8236_DispatchFrame(AT8236_Object *dev);
 static uint8_t AT8236_IsAckFrame(const char *frame);
@@ -86,6 +88,21 @@ static void AT8236_RxCallback(UART_PortObject *port, uint8_t *data, uint16_t siz
   * @brief  单字节组帧: $ 开始, # 结束, 中间内容原样保存
   * @note   超长帧只置 overflow, 继续等 # 后整帧丢弃, 不会把半个帧当数据
   */
+static void AT8236_ErrorCallback(UART_PortObject *port)
+{
+  AT8236_Object *dev;
+
+  if (port == NULL) { return; }
+  dev = (AT8236_Object *)((uint8_t *)port - offsetof(AT8236_Object, uart));
+  /* A UART error may discard a byte already accepted by HAL. Never join the
+   * parser's partial frame to bytes received after the error; wait for '$'. */
+  dev->receiving = 0U;
+  dev->frame_len = 0U;
+  dev->overflow = 0U;
+  dev->text_len = 0U;
+  dev->text_discard = 1U; /* Do not report the suffix of a damaged text line. */
+}
+
 static void AT8236_FeedByte(AT8236_Object *dev, uint8_t byte)
 {
   if (byte == (uint8_t)'$')
@@ -93,12 +110,49 @@ static void AT8236_FeedByte(AT8236_Object *dev, uint8_t byte)
     dev->receiving = 1U;
     dev->overflow = 0U;
     dev->frame_len = 0U;
+    dev->text_len = 0U;
+    dev->text_discard = 0U;
     return;
   }
 
   if (dev->receiving == 0U)
   {
-    return; /* 帧外数据(# 后的 OK、串口噪声等)丢弃 */
+    /* Opt-in diagnostic channel. Never interpret these lines as telemetry,
+     * ACKs or commands; preserve CR/LF-delimited text across DMA callbacks. */
+    if (dev->on_text_line == NULL)
+    {
+      dev->text_len = 0U;
+      dev->text_discard = 0U;
+      return;
+    }
+    if (byte == '\r' || byte == '\n')
+    {
+      if (dev->text_len != 0U && !dev->text_discard)
+      {
+        dev->text_line[dev->text_len] = '\0';
+        dev->stats.text_lines++;
+        dev->on_text_line(dev->response_ctx, dev->text_line);
+      }
+      dev->text_len = 0U;
+      dev->text_discard = 0U;
+    }
+    else if (!dev->text_discard)
+    {
+      if ((byte < 0x20U && byte != '\t') || byte > 0x7EU)
+      {
+        dev->text_discard = 1U;
+      }
+      else if (dev->text_len < AT8236_FRAME_MAX - 1U)
+      {
+        dev->text_line[dev->text_len++] = (char)byte;
+      }
+      else
+      {
+        dev->text_discard = 1U;
+        dev->stats.text_overflow++;
+      }
+    }
+    return;
   }
 
   if (byte == (uint8_t)'#')
@@ -177,8 +231,9 @@ static uint8_t AT8236_ParseI32x4(const char *text, int32_t *out)
     long v;
 
     p = AT8236_SkipSpace(p);
+    errno = 0;
     v = strtol(p, &end, 10);
-    if (end == p)
+    if ((end == p) || (errno == ERANGE) || (v < INT32_MIN) || (v > INT32_MAX))
     {
       return 0U;
     }
@@ -296,7 +351,9 @@ static void AT8236_DispatchFrame(AT8236_Object *dev)
       {
         dev->encoder_total[i] = i32[i];
       }
+      dev->last_total_rx_ms = HAL_GetTick();
       dev->stats.total_frames++;
+      dev->totals_valid = 1U;
     }
     else
     {
@@ -413,6 +470,31 @@ static uint8_t AT8236_Submit(AT8236_Object *dev, const char *frame, uint16_t len
   return (ret == 0U) ? (uint8_t)AT8236_OK : (uint8_t)AT8236_ERR_BUSY;
 }
 
+/** 重启型命令与本地失效原子提交, 不改动 Submit 的忙检查/缓冲保护。 */
+static uint8_t AT8236_SubmitRestart(AT8236_Object *dev, const char *frame, uint16_t len)
+{
+  uint32_t primask = __get_PRIMASK();
+  uint8_t ret;
+
+  __disable_irq();
+  ret = AT8236_Submit(dev, frame, len);
+  if (ret == (uint8_t)AT8236_OK)
+  {
+    dev->totals_valid = 0U;  /* 保留统计和最近 MAll 时间供诊断, 但不可再作运动基线 */
+    dev->command_active = 0U;
+    dev->upload_total = 0U;
+    dev->upload_delta = 0U;
+    dev->upload_speed = 0U;
+    dev->receiving = 0U;   /* 重启前的半帧不得在重启后拼成新反馈 */
+    dev->frame_len = 0U;
+    dev->overflow = 0U;
+    dev->text_len = 0U;
+    dev->text_discard = 1U;
+  }
+  __set_PRIMASK(primask);
+  return ret;
+}
+
 /**
   * @brief  普通配置/查询组帧; 格式化在临界区之外, 不用于中断可达的运行帧
   */
@@ -435,6 +517,53 @@ static uint8_t AT8236_Send(AT8236_Object *dev, const char *fmt, ...)
     return (uint8_t)AT8236_ERR_PARAM;
   }
   return AT8236_Submit(dev, frame, (uint16_t)len);
+}
+
+/** 已校验非负 <=1000 的 float 四舍五入到 0.001; 不依赖 float printf。
+ *  double 只用于避免 float 中间运算在最大值附近再次舍入。
+ */
+static uint32_t AT8236_ToMilli(float value)
+{
+  return (uint32_t)((double)value * 1000.0 + 0.5);
+}
+
+/** 有界定点拼帧, 每个值范围 0..1000000, 固定三位小数。 */
+static uint8_t AT8236_SendFixed(AT8236_Object *dev, const char *prefix,
+                               const uint32_t *milli, uint8_t count, uint8_t restart)
+{
+  char frame[AT8236_TX_BUFFER_SIZE];
+  size_t len = strlen(prefix);
+
+  if ((len >= sizeof(frame)) || (count == 0U) || (count > 3U))
+  {
+    return (uint8_t)AT8236_ERR_PARAM;
+  }
+  memcpy(frame, prefix, len);
+  for (uint8_t i = 0U; i < count; i++)
+  {
+    char digits[4];
+    uint8_t n = 0U;
+    uint32_t whole = milli[i] / 1000U;
+    uint32_t fraction = milli[i] % 1000U;
+
+    if (milli[i] > 1000000U) { return (uint8_t)AT8236_ERR_RANGE; }
+    do
+    {
+      digits[n++] = (char)('0' + whole % 10U);
+      whole /= 10U;
+    } while (whole != 0U);
+    /* 整数 + 小数点 + 3小数 + 分隔符 + 末尾 NUL */
+    if (len + n + 5U >= sizeof(frame)) { return (uint8_t)AT8236_ERR_PARAM; }
+    while (n != 0U) { frame[len++] = digits[--n]; }
+    frame[len++] = '.';
+    frame[len++] = (char)('0' + fraction / 100U);
+    frame[len++] = (char)('0' + fraction / 10U % 10U);
+    frame[len++] = (char)('0' + fraction % 10U);
+    frame[len++] = (i + 1U < count) ? ',' : '#';
+  }
+  frame[len] = '\0';
+  return (restart != 0U) ? AT8236_SubmitRestart(dev, frame, (uint16_t)len)
+                         : AT8236_Submit(dev, frame, (uint16_t)len);
 }
 
 /**
@@ -495,7 +624,7 @@ static int16_t AT8236_ClampCmd(AT8236_Object *dev, int16_t value, int16_t limit)
 /* Exported functions ---------------------------------------------------------*/
 
 /**
-  * @brief  填入本工程 JCA25-370-103K + 67mm 轮的默认配置
+  * @brief  填入底盘 JGA25-370-103K + 60mm 轮的主控默认配置(不写驱动板)
   * @param  cfg   待填配置
   * @param  huart 串口句柄(本工程 &huart2)
   * @param  name  调试名, NULL 用 "AT8236"
@@ -526,8 +655,9 @@ void AT8236_DefaultConfig(AT8236_Config_t *cfg, UART_HandleTypeDef *huart, const
   * @param  dev 驱动板对象(必须静态分配, 只初始化一次)
   * @param  cfg 配置(整份拷贝)
   * @retval AT8236_OK / AT8236_ERR_PARAM / AT8236_ERR_UART
-  * @note   串口需要已由 MX_USART2_UART_Init 初始化, 且 USART2 的 RX/TX DMA
-  *         已在 CubeMX 中打开; 失败原因见 dev->uart_init_ret
+  * @note   串口需要已由 MX_USART2_UART_Init 初始化, 且 USART2 的 RX DMA
+  *         (DMA1_Channel6)已在 CubeMX 中打开并链接到 hdmarx; TX 仍走中断,
+  *         无需 TX DMA。失败原因见 dev->uart_init_ret
   *         (1 参数错, 2 注册表满, 3 HAL 启动 DMA 接收失败)
   */
 uint8_t AT8236_Init(AT8236_Object *dev, const AT8236_Config_t *cfg)
@@ -551,7 +681,7 @@ uint8_t AT8236_Init(AT8236_Object *dev, const AT8236_Config_t *cfg)
 
   ret = UART_Port_Init(&dev->uart, local.huart,
                        (local.name != NULL) ? local.name : "AT8236",
-                       AT8236_RxCallback,
+                       AT8236_RxCallback, AT8236_ErrorCallback,
                        dev->rx_buffer, (uint16_t)sizeof(dev->rx_buffer));
   dev->uart_init_ret = ret;
 
@@ -626,7 +756,7 @@ uint8_t AT8236_ConfigMotorType(AT8236_Object *dev, AT8236_MotorType_e type)
 }
 
 /**
-  * @brief  配置编码器相位线数(每转信号数, JCA25-370 为 11)
+  * @brief  配置编码器相位线数(每转信号数, JGA25-370 为 11)
   */
 uint8_t AT8236_ConfigEncoderLines(AT8236_Object *dev, uint16_t lines)
 {
@@ -646,7 +776,7 @@ uint8_t AT8236_ConfigEncoderLines(AT8236_Object *dev, uint16_t lines)
 }
 
 /**
-  * @brief  配置减速比(JCA25-370-103K 为 103)
+  * @brief  配置减速比(JGA25-370-103K 为 103)
   */
 uint8_t AT8236_ConfigGearRatio(AT8236_Object *dev, uint16_t ratio)
 {
@@ -671,16 +801,18 @@ uint8_t AT8236_ConfigGearRatio(AT8236_Object *dev, uint16_t ratio)
 uint8_t AT8236_ConfigWheelDiameter(AT8236_Object *dev, float diameter_mm)
 {
   uint8_t ret;
+  uint32_t milli;
 
   if ((dev == NULL) || !(diameter_mm >= 1.0f) || !(diameter_mm <= 1000.0f))
   {
     return (uint8_t)AT8236_ERR_RANGE;
   }
 
-  ret = AT8236_Send(dev, "$wdiameter:%u#", (unsigned)(diameter_mm + 0.5f));
+  milli = AT8236_ToMilli(diameter_mm);
+  ret = AT8236_SendFixed(dev, "$wdiameter:", &milli, 1U, 0U);
   if (ret == (uint8_t)AT8236_OK)
   {
-    dev->cfg.wheel_diameter_mm = diameter_mm;
+    dev->cfg.wheel_diameter_mm = (float)milli / 1000.0f;
   }
   return ret;
 }
@@ -713,6 +845,7 @@ uint8_t AT8236_ConfigDeadzone(AT8236_Object *dev, uint16_t deadzone)
 uint8_t AT8236_ConfigPID(AT8236_Object *dev, float kp, float ki, float kd)
 {
   uint8_t ret;
+  uint32_t milli[3];
 
   if ((dev == NULL) ||
       !(kp >= 0.0f) || !(kp <= 1000.0f) ||
@@ -722,18 +855,15 @@ uint8_t AT8236_ConfigPID(AT8236_Object *dev, float kp, float ki, float kd)
     return (uint8_t)AT8236_ERR_RANGE;
   }
 
-  ret = AT8236_Send(dev, "$mpid:%.3f,%.3f,%.3f#",
-                    (double)kp, (double)ki, (double)kd);
+  milli[0] = AT8236_ToMilli(kp);
+  milli[1] = AT8236_ToMilli(ki);
+  milli[2] = AT8236_ToMilli(kd);
+  ret = AT8236_SendFixed(dev, "$mpid:", milli, 3U, 1U);
   if (ret == (uint8_t)AT8236_OK)
   {
-    dev->cfg.pid_kp = kp;
-    dev->cfg.pid_ki = ki;
-    dev->cfg.pid_kd = kd;
-    /* 驱动板重启会清掉运行指令和上报开关, 同步清本地状态 */
-    dev->command_active = 0U;
-    dev->upload_total = 0U;
-    dev->upload_delta = 0U;
-    dev->upload_speed = 0U;
+    dev->cfg.pid_kp = (float)milli[0] / 1000.0f;
+    dev->cfg.pid_ki = (float)milli[1] / 1000.0f;
+    dev->cfg.pid_kd = (float)milli[2] / 1000.0f;
   }
   return ret;
 }
@@ -796,17 +926,8 @@ uint8_t AT8236_QueryFlash(AT8236_Object *dev)
   */
 uint8_t AT8236_ResetFactory(AT8236_Object *dev)
 {
-  uint8_t ret;
-
-  ret = AT8236_Send(dev, "$flash_reset#");
-  if (ret == (uint8_t)AT8236_OK)
-  {
-    dev->upload_total = 0U;
-    dev->upload_delta = 0U;
-    dev->upload_speed = 0U;
-    dev->command_active = 0U;
-  }
-  return ret;
+  static const char frame[] = "$flash_reset#";
+  return AT8236_SubmitRestart(dev, frame, (uint16_t)(sizeof(frame) - 1U));
 }
 
 /**
@@ -958,6 +1079,30 @@ uint8_t AT8236_IsOnline(const AT8236_Object *dev, uint32_t now_ms, uint32_t time
   }
 
   return ((now_ms - dev->last_rx_ms) <= timeout_ms) ? 1U : 0U;
+}
+
+uint8_t AT8236_HasFreshTotals(const AT8236_Object *dev, uint32_t now_ms, uint32_t timeout_ms)
+{
+  uint32_t primask;
+  uint32_t last;
+  uint32_t age;
+  int32_t diff;
+  uint8_t valid;
+
+  if ((dev == NULL) || (dev->initialized == 0U)) { return 0U; }
+  /* ISR 同时写时间、计数和有效标志; 快照不得跨越重启失效或新帧提交。 */
+  primask = __get_PRIMASK();
+  __disable_irq();
+  valid = ((dev->totals_valid != 0U) && (dev->stats.total_frames != 0U)) ? 1U : 0U;
+  last = dev->last_total_rx_ms;
+  __set_PRIMASK(primask);
+  /* 帧时间由中断取 HAL_GetTick, 可能比调用方早先读到的 now_ms 大 1ms。
+     无符号相减会回绕成 0xFFFFFFFF 而误判成"过期", 所以先算有符号差:
+     差为负说明时间戳在未来(刚到的帧), 按 0 龄算; 非负才是真实流逝时间。
+     差值按 2^32 取模再解释, 因此 tick 回绕(jiffies 风格)仍然正确。 */
+  diff = (int32_t)(now_ms - last);
+  age = (diff > 0) ? (uint32_t)diff : 0U;
+  return ((valid != 0U) && (age <= timeout_ms)) ? 1U : 0U;
 }
 
 /**

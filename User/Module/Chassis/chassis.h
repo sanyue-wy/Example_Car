@@ -55,9 +55,10 @@ extern "C" {
   *     本车实测映射见 chassis_map.h 的 CHASSIS_WHEEL_MAP。
   *
   * 硬件前提:
-  *   - 本工程电机 JCA25-370-103K: 67mm 轮, 11 线编码器, 减速比 103,
-  *     输出轴一圈 4532 计数; 12V 空载约 0.30m/s, 所以默认 max_linear=300mm/s;
-  *   - 驱动板 AT8236 的 4 路接口按板子丝印 M1~M4 接电机, 左右轮距默认 150mm,
+  *   - 底盘 JGA25-370-103K: 60mm轮, 11线编码器, 减速比103, 四倍频后
+  *     输出轴一圈4532计数; 资料空载60rpm约188mm/s, 额定46rpm约145mm/s。
+  *     现有软件 max_linear=300mm/s 不是电机实测能力或安全速度认证;
+  *   - 驱动板 AT8236 的4路接口按板子丝印M1~M4接电机, 左右轮距默认234mm,
   *     装车后必须实测修改 track_width_mm / wheel_diameter_mm;
   *   - 若某一侧电机机械镜像安装, 正指令反而倒转, 用 invert_mask 对应位取反,
   *     不要靠改接线"凑"方向。
@@ -208,6 +209,7 @@ struct Chassis_Object
      一旦 BUSY 丢掉 $spd:0, 驱动板按最后速度一直跑。 */
   volatile uint8_t hold_pending;           /* 请求 $spd:0, 发成功才清 */
   volatile uint8_t coast_pending;          /* 请求 $pwm:0, 发成功才清 */
+  volatile uint8_t external_control;       /* 外控仅接管周期输出, 反馈/停车仍由 Task 执行 */
   uint8_t  enabled;                        /* 0 = 强制 HOLD, 忽略一切速度指令(P2-1) */
 
   Chassis_Odometry_t odom;                 /* 里程计 */
@@ -241,6 +243,8 @@ uint8_t Chassis_EmergencyStop(Chassis_Object *chassis);
   *        允许后不会自动开始运动, 需再下发目标。
   */
 void    Chassis_SetEnabled(Chassis_Object *chassis, uint8_t enabled);
+/** Task 必须继续运行; Hold/Coast/Stop/disable 撤销外控。调用方保护与 Task 的并发。 */
+void    Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled);
 uint8_t Chassis_IsEnabled(const Chassis_Object *chassis);
 
 /**

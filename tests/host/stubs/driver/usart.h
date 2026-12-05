@@ -17,12 +17,18 @@ typedef enum
     HAL_UART_STATE_ERROR = 0xE0
 } HAL_UART_StateTypeDef;
 
+typedef uint32_t HAL_UART_RxEventTypeTypeDef;
+#define HAL_UART_RXEVENT_TC    (0x00000000U)
+#define HAL_UART_RXEVENT_HT    (0x00000001U)
+#define HAL_UART_RXEVENT_IDLE  (0x00000002U)
+
 typedef struct
 {
     volatile HAL_UART_StateTypeDef gState;
     void *hdmarx;
     uint8_t *pTxBuffPtr;
     uint16_t TxXferSize;
+    HAL_UART_RxEventTypeTypeDef RxEventType;
 } UART_HandleTypeDef;
 
 extern UART_HandleTypeDef huart1;
@@ -38,6 +44,7 @@ HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *uart, uint8_t *data, uin
 HAL_StatusTypeDef HAL_UARTEx_ReceiveToIdle_DMA(UART_HandleTypeDef *uart, uint8_t *data, uint16_t len);
 HAL_StatusTypeDef HAL_UARTEx_ReceiveToIdle_IT(UART_HandleTypeDef *uart, uint8_t *data, uint16_t len);
 HAL_StatusTypeDef HAL_UART_AbortReceive(UART_HandleTypeDef *uart);
+HAL_UART_RxEventTypeTypeDef HAL_UARTEx_GetRxEventType(UART_HandleTypeDef *uart);
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *uart);
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *uart, uint16_t len);
 

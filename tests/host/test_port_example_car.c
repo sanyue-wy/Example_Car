@@ -1,3 +1,82 @@
+/* Build this branch with real chassis.c and CHASSIS_ENABLE_AT8236=0. */
+#if defined(PORT_CHASSIS_EXTERNAL_TEST)
+#include "chassis.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static unsigned ext_speed_calls, ext_hold_calls, ext_coast_calls, ext_feedback_calls;
+static uint8_t ext_send_result;
+static Chassis_Feedback_t ext_feedback;
+static uint8_t ext_speed(void *ctx, const float wheel[CHASSIS_MOTOR_NUM])
+{ (void)ctx; (void)wheel; ext_speed_calls++; return ext_send_result; }
+static uint8_t ext_hold(void *ctx)
+{ (void)ctx; ext_hold_calls++; return ext_send_result; }
+static uint8_t ext_coast(void *ctx)
+{ (void)ctx; ext_coast_calls++; return ext_send_result; }
+static uint8_t ext_read(void *ctx, Chassis_Feedback_t *feedback)
+{ (void)ctx; ext_feedback_calls++; *feedback = ext_feedback; return 1u; }
+
+int main(void)
+{
+    Chassis_Object ch;
+    Chassis_Config_t cfg;
+    const Chassis_MotorOps_t ops = {ext_speed, ext_hold, ext_coast, ext_read};
+    unsigned hold_calls;
+    Chassis_DefaultConfig(&cfg);
+    cfg.invert_mask = 0u;
+    cfg.command_timeout_ms = 100u;
+    assert(Chassis_Init(&ch, &cfg, &ops, NULL) == CHASSIS_OK);
+    Chassis_SetEnabled(&ch, 1u);
+    ext_hold_calls = 0u; /* Init's synchronous safety HOLD is outside this test window. */
+    Chassis_SetExternalControl(&ch, 1u);
+    assert(ch.external_control);
+    Chassis_Task(&ch, 1000u);
+    for (unsigned i = 0; i < CHASSIS_MOTOR_NUM; i++) { ext_feedback.wheel_count[i] = 100; }
+    Chassis_Task(&ch, 1500u);
+    assert(ext_feedback_calls == 2u && ch.feedback_valid && ch.odom.x_mm > 0.0f);
+    assert(ch.stats.task_count == 2u && !ch.stats.timeout_count);
+    assert(!ext_speed_calls && !ext_hold_calls && !ext_coast_calls);
+
+    /* Pending HOLD precedes external output and survives BUSY. */
+    assert(Chassis_Hold(&ch) == CHASSIS_OK && !ch.external_control && ch.hold_pending);
+    ext_send_result = CHASSIS_ERR_BUSY;
+    Chassis_Task(&ch, 1505u);
+    assert(ch.hold_pending && ext_hold_calls == 1u && ext_feedback_calls == 3u);
+    Chassis_SetExternalControl(&ch, 1u);
+    assert(!ch.external_control); /* Cannot override an undelivered stop. */
+    ext_send_result = 0u;
+    Chassis_Task(&ch, 1510u);
+    assert(!ch.hold_pending && ext_hold_calls == 2u);
+
+    Chassis_SetExternalControl(&ch, 1u);
+    assert(ch.external_control);
+    assert(Chassis_Stop(&ch) == CHASSIS_OK && !ch.external_control && ch.hold_pending);
+    Chassis_Task(&ch, 1515u);
+    Chassis_SetExternalControl(&ch, 1u);
+    assert(Chassis_Coast(&ch) == CHASSIS_OK && !ch.external_control && ch.coast_pending);
+    ext_send_result = CHASSIS_ERR_BUSY;
+    Chassis_Task(&ch, 1520u);
+    assert(ch.coast_pending && ext_coast_calls == 1u);
+    ext_send_result = 0u;
+    Chassis_Task(&ch, 1525u);
+    assert(!ch.coast_pending && ext_coast_calls == 2u);
+
+    Chassis_SetExternalControl(&ch, 1u);
+    Chassis_SetEnabled(&ch, 0u);
+    assert(!ch.external_control && ch.hold_pending);
+    Chassis_SetExternalControl(&ch, 1u);
+    assert(!ch.external_control);
+    hold_calls = ext_hold_calls;
+    Chassis_Task(&ch, 1530u);
+    assert(ext_hold_calls == hold_calls + 1u && !ch.hold_pending);
+    Chassis_SetEnabled(&ch, 1u);
+    Chassis_Task(&ch, 1600u);
+    assert(!ext_speed_calls && !ch.external_control);
+    puts("ALL PASS: real chassis external gate (odometry/feedback/lease/HOLD/COAST/stop/disable)");
+    return 0;
+}
+#else
 /*
  * test_port_example_car.c - 宿主桩测试: 验证 Example_Car 移植层
  *
@@ -15,6 +94,7 @@
  *       -o t_port && ./t_port
  */
 #include "port_example_car.h"
+#include "params_example_car.h"
 #include "port_host_shim.h"
 
 #include <assert.h>
@@ -57,6 +137,11 @@ extern uint8_t       g_stub_board_online;
 extern uint32_t      g_stub_board_last_rx_ms;
 extern uint32_t      g_stub_primask;
 extern Chassis_Object g_stub_chassis;
+extern int g_stub_fresh_mode;
+extern uint8_t g_stub_motor_result, g_stub_pid_result;
+extern int g_stub_motor_send_calls, g_stub_pid_calls;
+extern int16_t g_stub_motor_targets[AT8236_MOTOR_NUM];
+extern float g_stub_chassis_kp, g_stub_chassis_ki, g_stub_chassis_kd;
 
 /* 桩捕获的核心 TX 帧 (port_host_stubs.c) */
 extern uint8_t  g_stub_tx_frames[32][BTDBG_MAX_FRAME];
@@ -194,7 +279,7 @@ static int run_protocol_test(void)
 {
     uint8_t  pl[32], raw[64];
     size_t   pn;
-    int      n, mark;
+    int      n, mark, from;
     uint8_t  seq = 1u;
     float    f350 = 350.0f;
     uint32_t bits = 0u;
@@ -273,7 +358,38 @@ static int run_protocol_test(void)
     assert(!DC_Motor_IsEmergencyStopped());
     g_stub_motion_state = CMOTION_IDLE;
 
-    printf("ALL PASS: port_protocol (real btdbg core: FAULT/ESTOP_RESET/W_IDLE/zero-timeout watchdog over COBS+CRC)\n");
+    /* Wire-level admission: stale feedback -> 04, UART_BUSY -> 09, PID SET ACK
+     * only accepts RAM desired values and immediately blocks movement with 09. */
+    g_stub_motion_state = CMOTION_IDLE;
+    pl[0] = 0u; pl[1] = 1u;
+    pl[2] = 0x42u; pl[3] = 0x48u; pl[4] = 0u; pl[5] = 0u; /* +50.0 */
+    pl[6] = 0u; pl[7] = 0u;
+    g_stub_fresh_mode = 0;
+    from = g_stub_tx_count;
+    assert(proto_send(BTDBG_CMD_MOTOR_CTRL, 7u, pl, 8u) == 0);
+    n = proto_take_resp(BTDBG_CMD_MOTOR_CTRL, 7u, raw, sizeof raw, from);
+    assert(n >= 3 && raw[2] == BTDBG_E_STATE && !PortExampleCar_SingleWheelActive());
+    g_stub_fresh_mode = 1;
+    g_stub_motor_result = 3u;
+    from = g_stub_tx_count;
+    assert(proto_send(BTDBG_CMD_MOTOR_CTRL, 8u, pl, 8u) == 0);
+    n = proto_take_resp(BTDBG_CMD_MOTOR_CTRL, 8u, raw, sizeof raw, from);
+    assert(n >= 3 && raw[2] == BTDBG_E_BUSY && !PortExampleCar_SingleWheelActive());
+    g_stub_motor_result = 0u;
+    pn = proto_set_payload(pl, "CHASSIS_SPD_KP", BTDBG_F32, 0x3f800000u);
+    from = g_stub_tx_count;
+    assert(proto_send(BTDBG_CMD_SET, 9u, pl, pn) == 0);
+    n = proto_take_resp(BTDBG_CMD_SET, 9u, raw, sizeof raw, from);
+    assert(n >= 3 && raw[2] == BTDBG_OK && g_ec_pid_pending && !g_ec_bd_ready);
+    assert(g_ec_chassis_spd_kp == 1.0f);
+    pl[0] = 1u; pl[1] = 0x43u; pl[2] = 0x48u; pl[3] = 0u; pl[4] = 0u;
+    pl[5] = 0x42u; pl[6] = 0x48u; pl[7] = 0u; pl[8] = 0u; pl[9] = 0u; pl[10] = 0u;
+    from = g_stub_tx_count;
+    assert(proto_send(BTDBG_CMD_CHASSIS_MOVE, 10u, pl, 11u) == 0);
+    n = proto_take_resp(BTDBG_CMD_CHASSIS_MOVE, 10u, raw, sizeof raw, from);
+    assert(n >= 3 && raw[2] == BTDBG_E_BUSY);
+
+    printf("ALL PASS: port_protocol (COBS+CRC: FAULT/ESTOP_RESET/W_IDLE/zero-timeout/STATE04/BUSY09/PID RAM ACK)\n");
     return 0;
 }
 #endif /* BTDBG_HOST_REAL_CORE */
@@ -815,132 +931,194 @@ int main(void)
     g_stub_motion_state = CMOTION_IDLE;
     assert(!DC_Motor_IsEmergencyStopped());
 
-    /* --- upload: 离线 >2s、节流、STOP 优先、BUSY/提交失败保留重试与 PRIMASK --- */
+    /* --- Fresh MAll admission: an arbitrary recent ACK is not board readiness. --- */
     {
         int calls = g_stub_upload_calls;
         g_stub_tick = 30000u;
+        g_stub_fresh_mode = 2;
+        App_GetBoard()->last_total_rx_ms = g_stub_tick - 301u;
         g_stub_board_online = 1u;
         g_stub_board_last_rx_ms = g_stub_tick;
         PortExampleCar_Init();
-        PortExampleCar_Run(31999u);
-        PortExampleCar_Run(32000u);    /* 最近 2s 内仍有帧, 不恢复 */
-        assert(g_stub_upload_calls == calls);
+        assert(!g_ec_bd_ready && !g_ec_pid_pending);
+        assert(app->on_motor_ctrl(0u, 1u, 50.0f, 100u) == BTDBG_E_STATE);
+        assert(app->on_chassis_move(1u, 200.0f, 50.0f, 5000u) == BTDBG_E_STATE);
+        assert(app->on_motor_ctrl(0u, 0u, 0.0f, 0u) == BTDBG_OK);
+        assert(app->on_chassis_move(0u, 0.0f, 0.0f, 0u) == BTDBG_OK);
         g_stub_chassis.hold_pending = 1u;
-        PortExampleCar_Run(32001u);    /* STOP 先发, 不能抢其空闲窗口 */
+        PortExampleCar_Run(g_stub_tick);
         assert(g_stub_upload_calls == calls);
         g_stub_chassis.hold_pending = 0u;
-        g_stub_chassis.coast_pending = 1u;
-        PortExampleCar_Run(32002u);
-        assert(g_stub_upload_calls == calls);
-        g_stub_chassis.coast_pending = 0u;
         g_stub_uart_busy = 1u;
-        PortExampleCar_Run(32003u);
-        assert(g_stub_upload_calls == calls);
-        g_stub_uart_busy = 0u;
-        g_stub_upload_result = 3u;     /* TxBusy 检查后提交仍失败, 下轮必须再试 */
-        PortExampleCar_Run(32004u);
-        assert(g_stub_upload_calls == ++calls);
-        assert(g_stub_primask == 0u);
-        g_stub_upload_result = 0u;
-        PortExampleCar_Run(32005u);
-        assert(g_stub_upload_calls == ++calls);
-        assert(g_stub_upload_args[0] == 1u && g_stub_upload_args[1] == 0u && g_stub_upload_args[2] == 1u);
-        PortExampleCar_Run(34004u);    /* 成功提交后未满 2s 不再次下发 */
-        assert(g_stub_upload_calls == calls);
-        PortExampleCar_Run(34005u);
-        assert(g_stub_upload_calls == ++calls);
-        g_stub_board_last_rx_ms = 34006u;
-        PortExampleCar_Run(36005u);    /* 新反馈恢复在线, 不因上次尝试过时而重发 */
-        assert(g_stub_upload_calls == calls);
-        PortExampleCar_Run(36007u);
-        assert(g_stub_upload_calls == ++calls);
-
-        g_ec_fb_guard_en = 0u;
-        g_stub_tick = 40000u;
-        g_stub_motion_state = CMOTION_RUN;
-        assert(app->on_chassis_move(1u, 100.0f, 50.0f, 0u) == BTDBG_OK);
         PortExampleCar_Run(g_stub_tick);
-        assert(g_stub_upload_calls == calls);       /* 运动中不抢串口 */
-        g_stub_motion_state = CMOTION_DONE;
+        assert(g_stub_upload_calls == calls);
+        g_stub_uart_busy = 0u;
+        g_stub_upload_result = 3u;
         g_stub_primask = 1u;
-        PortExampleCar_Run(40001u);
-        assert(g_stub_upload_calls == ++calls);
-        assert(g_stub_primask == 1u);               /* 不会嵌套开中断 */
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_primask == 1u && g_stub_upload_calls == ++calls);
+        g_stub_upload_result = 0u;
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_upload_calls == ++calls && !g_ec_bd_ready);
         g_stub_primask = 0u;
-        g_ec_fb_guard_en = 1u;
+        PortExampleCar_Run(g_stub_tick + 1999u);
+        assert(g_stub_upload_calls == calls);
+        g_stub_tick += 2000u;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_upload_calls == ++calls);
+        App_GetBoard()->last_total_rx_ms = g_stub_tick;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_ec_bd_ready);
+        assert(find_param("BD_READY")->type == BTDBG_U8);
+        assert(find_param("PID_PENDING")->type == BTDBG_U8);
+    }
 
-        /* PID 重启 600ms 后补发: 即使在线也需要恢复; 失败不清请求。 */
-        g_stub_tick = 50000u;
-        g_stub_board_last_rx_ms = g_stub_tick;
+    /* --- Single wheel: no false success on BUSY, no interruption of CMotion. --- */
+    {
+        uint8_t id, mode;
+        float target;
+        int sends = g_stub_motor_send_calls;
+        int enables = g_stub_chassis_enable_calls;
+        PortExampleCar_GetLastMotorCmd(&id, &mode, &target);
+        g_stub_motor_result = 3u;
+        assert(app->on_motor_ctrl(0u, 1u, 50.0f, 0u) == BTDBG_E_BUSY);
+        assert(!PortExampleCar_SingleWheelActive() && !g_stub_chassis.external_control);
+        assert(g_stub_chassis_enable_calls == enables);
+        {
+            uint8_t old_id, old_mode;
+            float old_target;
+            PortExampleCar_GetLastMotorCmd(&old_id, &old_mode, &old_target);
+            assert(old_id == id && old_mode == mode && old_target == target);
+        }
+        g_stub_motor_result = 2u;
+        assert(app->on_motor_ctrl(0u, 1u, 50.0f, 0u) == BTDBG_E_STATE);
+        assert(g_stub_motor_send_calls == sends + 2);
+        g_stub_motor_result = 0u;
+        g_stub_motion_state = CMOTION_RUN;
+        assert(app->on_motor_ctrl(0u, 1u, 50.0f, 0u) == BTDBG_E_BUSY);
+        assert(g_stub_motion_state == CMOTION_RUN && g_stub_motor_send_calls == sends + 2);
+        g_stub_motion_state = CMOTION_IDLE;
+        assert(app->on_motor_ctrl(0u, 1u, 50.0f, 0u) == BTDBG_OK);
+        assert(PortExampleCar_SingleWheelActive() && g_stub_chassis.external_control);
+        assert(g_stub_motor_targets[3] == -50);
+        sends = g_stub_motor_send_calls;
+        g_stub_tick += 49u;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_motor_send_calls == sends);
+        g_stub_tick++;
+        g_stub_motor_result = 3u;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_motor_send_calls == ++sends);
+        assert(app->on_motor_ctrl(1u, 1u, 80.0f, 0u) == BTDBG_E_BUSY);
+        sends++;
+        g_stub_motor_result = 0u;
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_motor_send_calls == ++sends && g_stub_motor_targets[3] == -50);
+        assert(g_stub_motor_targets[2] == 0);
+        PortExampleCar_GetLastMotorCmd(&id, &mode, &target);
+        assert(id == 0u && mode == 1u && target == 50.0f);
+        assert(app->on_chassis_move(1u, 200.0f, 50.0f, 5000u) == BTDBG_E_BUSY);
+        assert(!PortExampleCar_SingleWheelActive() && !g_stub_chassis.external_control);
+        PortExampleCar_Run(g_stub_tick + 50u);
+        assert(g_stub_motor_send_calls == sends);
+        assert(app->on_motor_ctrl(0u, 3u, 10.0f, 0u) == BTDBG_OK);
+        PortExampleCar_LocalEstop();
+        g_stub_tick += 100u;
+        PortExampleCar_Run(g_stub_tick);
+        assert(!PortExampleCar_SingleWheelActive() && !g_stub_chassis.external_control);
+        assert(app->on_motor_ctrl(0u, 3u, 10.0f, 0u) == BTDBG_E_STATE);
+        reset_estop(cfg);
+    }
+
+    /* --- PID coalescing, full group, BUSY/error retry, boot, upload, fresh feedback. --- */
+    {
+        int pid_calls = g_stub_pid_calls;
+        int upload_calls = g_stub_upload_calls;
+        uint32_t sent;
+        g_stub_tick = 40000u;
+        App_GetBoard()->last_total_rx_ms = g_stub_tick;
+        PortExampleCar_Init();
+        g_ec_chassis_spd_kp = 1.1f;
+        cfg->on_param_changed(find_param("CHASSIS_SPD_KP"));
+        g_stub_tick += 20u;
+        g_ec_chassis_spd_ki = 0.2f;
+        cfg->on_param_changed(find_param("CHASSIS_SPD_KI"));
+        g_stub_tick += 20u;
+        g_ec_chassis_spd_kd = 0.7f;
+        cfg->on_param_changed(find_param("CHASSIS_SPD_KD"));
+        assert(g_ec_pid_pending && !g_ec_bd_ready);
+        assert(app->on_chassis_move(1u, 200.0f, 50.0f, 5000u) == BTDBG_E_BUSY);
+        assert(app->on_motor_ctrl(0u, 1u, 50.0f, 5000u) == BTDBG_E_BUSY);
+        PortExampleCar_Run(g_stub_tick + 99u);
+        assert(g_stub_pid_calls == pid_calls);
+        g_stub_tick += 100u;
+        PortExampleCar_Run(g_stub_tick);
+        assert(g_stub_pid_calls == pid_calls);
+        g_stub_chassis.hold_pending = 1u;
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_pid_calls == pid_calls);
+        g_stub_chassis.hold_pending = 0u;
+        g_stub_pid_result = 3u;
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_pid_calls == ++pid_calls && g_ec_pid_pending);
+        g_stub_pid_result = 2u;
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_pid_calls == ++pid_calls && g_ec_pid_pending);
+        g_stub_pid_result = 0u;
+        sent = ++g_stub_tick;
+        PortExampleCar_Run(sent);
+        assert(g_stub_pid_calls == ++pid_calls);
+        assert(g_stub_chassis_kp == 1.1f && g_stub_chassis_ki == 0.2f && g_stub_chassis_kd == 0.7f);
+        assert(g_ec_pid_pending && !g_ec_bd_ready && g_stub_upload_calls == upload_calls);
+        App_GetBoard()->last_total_rx_ms = sent - 1u;
+        g_stub_fresh_mode = 1;
+        PortExampleCar_LocalEstop();
+        PortExampleCar_Run(sent + 599u);
+        assert(g_stub_upload_calls == upload_calls && g_stub_pid_calls == pid_calls);
+        assert(DC_Motor_IsEmergencyStopped());
+        g_stub_upload_result = 3u;
+        PortExampleCar_Run(sent + 600u);
+        assert(g_stub_upload_calls == ++upload_calls);
+        g_stub_upload_result = 0u;
+        PortExampleCar_Run(sent + 601u);
+        assert(g_stub_upload_calls == ++upload_calls && g_ec_pid_pending && !g_ec_bd_ready);
+        assert(app->on_motor_ctrl(0u, 0u, 0.0f, 0u) == BTDBG_OK);
+        App_GetBoard()->last_total_rx_ms = sent + 602u;
+        g_stub_tick = sent + 602u;
+        g_stub_fresh_mode = 2;
+        PortExampleCar_Run(g_stub_tick);
+        assert(!g_ec_pid_pending && g_ec_bd_ready && g_stub_pid_calls == pid_calls);
+        assert(DC_Motor_IsEmergencyStopped());
+        assert(app->on_chassis_move(1u, 200.0f, 50.0f, 5000u) == BTDBG_E_STATE);
+        reset_estop(cfg);
+        assert(app->on_chassis_move(1u, 200.0f, 50.0f, 5000u) == BTDBG_OK);
+        assert(app->on_chassis_move(0u, 0.0f, 0.0f, 0u) == BTDBG_OK);
+        PortExampleCar_Run(++g_stub_tick);
+        assert(g_stub_pid_calls == pid_calls);
+    }
+
+    /* --- PID boot and timestamp freshness survive uint32 tick rollover. --- */
+    {
+        int calls = g_stub_upload_calls;
+        g_stub_tick = UINT32_MAX - 699u;
+        App_GetBoard()->last_total_rx_ms = g_stub_tick;
         PortExampleCar_Init();
         cfg->on_param_changed(find_param("CHASSIS_SPD_KP"));
-        PortExampleCar_Run(50599u);
+        g_stub_tick += 100u;
+        PortExampleCar_Run(g_stub_tick);
+        g_stub_tick++;
+        PortExampleCar_Run(g_stub_tick);
+        PortExampleCar_Run(g_stub_tick + 599u);
         assert(g_stub_upload_calls == calls);
-        g_stub_uart_busy = 1u;
-        PortExampleCar_Run(50600u);
-        assert(g_stub_upload_calls == calls);
-        g_stub_uart_busy = 0u;
-        g_stub_upload_result = 3u;
-        PortExampleCar_Run(50601u);
+        g_stub_tick += 600u;
+        PortExampleCar_Run(g_stub_tick);
         assert(g_stub_upload_calls == ++calls);
-        g_stub_upload_result = 0u;
-        PortExampleCar_Run(50602u);
-        assert(g_stub_upload_calls == ++calls);
-        PortExampleCar_Run(50603u);
-        assert(g_stub_upload_calls == calls);       /* 仅成功后清请求, 不连发 */
-
-        /* 已离线且节流已到期时, 仍须等 PID 重启 600ms, 不能被普通恢复抢跑。 */
-        g_stub_tick = 57000u;
-        g_stub_board_online = 0u;
-        PortExampleCar_Init();
-        g_stub_tick = 60000u;
-        cfg->on_param_changed(find_param("CHASSIS_SPD_KP"));
-        PortExampleCar_Run(60000u);
-        PortExampleCar_Run(60599u);
-        assert(g_stub_upload_calls == calls);
-        g_stub_uart_busy = 1u;
-        PortExampleCar_Run(60600u);
-        assert(g_stub_upload_calls == calls);
-        g_stub_uart_busy = 0u;
-        g_stub_upload_result = 3u;
-        PortExampleCar_Run(60601u);
-        assert(g_stub_upload_calls == ++calls);
-        g_stub_upload_result = 0u;
-        PortExampleCar_Run(60602u);
-        assert(g_stub_upload_calls == ++calls);
-        PortExampleCar_Run(60603u);
-        assert(g_stub_upload_calls == calls);
-
-        /* PID deadline 恰好回绕为 0 也必须保留请求; BUSY/失败不能丢补发。 */
-        g_stub_tick = UINT32_MAX - 599u;
-        g_stub_board_online = 1u;
-        g_stub_board_last_rx_ms = g_stub_tick;
-        PortExampleCar_Init();
-        cfg->on_param_changed(find_param("CHASSIS_SPD_KP"));
-        PortExampleCar_Run(UINT32_MAX);
-        assert(g_stub_upload_calls == calls);
-        g_stub_uart_busy = 1u;
-        PortExampleCar_Run(0u);
-        assert(g_stub_upload_calls == calls);
-        g_stub_uart_busy = 0u;
-        g_stub_upload_result = 3u;
-        PortExampleCar_Run(1u);
-        assert(g_stub_upload_calls == ++calls);
-        g_stub_upload_result = 0u;
-        PortExampleCar_Run(2u);
-        assert(g_stub_upload_calls == ++calls);
-        PortExampleCar_Run(3u);
-        assert(g_stub_upload_calls == calls);
-
-        /* HAL tick 回绕不破坏离线/节流判断。 */
-        g_stub_tick = UINT32_MAX - 1000u;
-        g_stub_board_last_rx_ms = g_stub_tick;
-        PortExampleCar_Init();
-        PortExampleCar_Run(999u);                   /* elapsed=2000, 在线边界 */
-        assert(g_stub_upload_calls == calls);
-        PortExampleCar_Run(1000u);                  /* elapsed=2001 */
-        assert(g_stub_upload_calls == ++calls);
-        assert(g_stub_primask == 0u);
+        App_GetBoard()->last_total_rx_ms = ++g_stub_tick;
+        PortExampleCar_Run(g_stub_tick);
+        assert(!g_ec_pid_pending && g_ec_bd_ready);
+        g_stub_tick += 301u;
+        assert(app->on_motor_ctrl(0u, 1u, 50.0f, 0u) == BTDBG_E_STATE);
+        g_stub_fresh_mode = 1;
     }
 
     /* --- 4. 本地物理急停 -> STATE(IDLE, 0x08) --- */
@@ -971,3 +1149,5 @@ int main(void)
     return 0;
 #endif /* BTDBG_HOST_REAL_CORE */
 }
+
+#endif /* PORT_CHASSIS_EXTERNAL_TEST */

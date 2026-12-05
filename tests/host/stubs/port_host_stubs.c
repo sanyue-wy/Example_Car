@@ -79,6 +79,19 @@ uint8_t AT8236_IsOnline(const AT8236_Object *dev, uint32_t now, uint32_t timeout
 
 struct AT8236_Object *App_GetBoard(void) { return &s_board; }
 const Chassis_Object *App_GetChassis(void) { return &g_stub_chassis; }
+/* 默认持续有效反馈保留旧回归; 显式失效/时间戳模式覆盖真实准入路径。 */
+int g_stub_fresh_mode = 1;
+uint8_t AT8236_HasFreshTotals(const AT8236_Object *dev, uint32_t now, uint32_t timeout)
+{
+    if (g_stub_fresh_mode == 1) { return 1u; }
+    if (g_stub_fresh_mode == 0) { return 0u; }
+    return (uint8_t)(dev->last_total_rx_ms != 0u &&
+                    (uint32_t)(now - dev->last_total_rx_ms) <= timeout);
+}
+void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled)
+{
+    if (chassis != NULL) { chassis->external_control = enabled; }
+}
 
 static float stub_max_abs(const int16_t *arr)
 {
@@ -91,23 +104,40 @@ static float stub_max_abs(const int16_t *arr)
     }
     return (float)m;
 }
+uint8_t g_stub_motor_result = 0u;
+int g_stub_motor_send_calls;
+int16_t g_stub_motor_targets[AT8236_MOTOR_NUM];
 uint8_t AT8236_SetSpeedArray(struct AT8236_Object *dev, const int16_t *speed)
 {
     (void)dev;
+    g_stub_motor_send_calls++;
+    if (g_stub_motor_result != 0u) { return g_stub_motor_result; }
+    memcpy(g_stub_motor_targets, speed, sizeof(g_stub_motor_targets));
     g_stub_motor_speed_pct_last = stub_max_abs(speed);
     return 0u;
 }
 uint8_t AT8236_SetPwmArray(struct AT8236_Object *dev, const int16_t *pwm)
 {
     (void)dev;
+    g_stub_motor_send_calls++;
+    if (g_stub_motor_result != 0u) { return g_stub_motor_result; }
+    memcpy(g_stub_motor_targets, pwm, sizeof(g_stub_motor_targets));
     g_stub_motor_speed_pct_last = stub_max_abs(pwm);
     return 0u;
 }
 uint8_t AT8236_Stop(struct AT8236_Object *dev)
 { (void)dev; g_stub_at8236_stop_calls++; return 0u; }
-float   g_stub_chassis_kp = -1.0f;
+float g_stub_chassis_kp = -1.0f, g_stub_chassis_ki, g_stub_chassis_kd;
+int g_stub_pid_calls;
+uint8_t g_stub_pid_result;
 uint8_t AT8236_ConfigPID(struct AT8236_Object *dev, float kp, float ki, float kd)
-{ (void)dev; (void)ki; (void)kd; g_stub_chassis_kp = kp; return 0u; }
+{
+    g_stub_pid_calls++;
+    if (g_stub_pid_result != 0u) { return g_stub_pid_result; }
+    g_stub_chassis_kp = kp; g_stub_chassis_ki = ki; g_stub_chassis_kd = kd;
+    dev->last_total_rx_ms = 0u;
+    return 0u;
+}
 int g_stub_upload_calls = 0;
 uint8_t g_stub_upload_result = 0u;
 uint8_t g_stub_upload_args[3];
@@ -138,6 +168,7 @@ int g_stub_chassis_stop_calls = 0;
 void ChassisMotion_Hold(void)
 {
     g_stub_hold_calls++;
+    g_stub_chassis.external_control = 0u;
     g_stub_motion_state = CMOTION_IDLE;
 }
 void ChassisMotion_Stop(void)
@@ -168,7 +199,8 @@ int  g_stub_chassis_enable_calls = 0;
 static bool s_stub_estop = false;
 void DC_Motor_ClearFaults(void) { s_stub_estop = false; }
 bool DC_Motor_IsEmergencyStopped(void) { return s_stub_estop; }
-void DC_Motor_Enable(int id, bool enable) { (void)id; if (enable) { g_stub_chassis_enable_calls++; } }
+void DC_Motor_Enable(int id, bool enable)
+{ (void)id; if (enable) { g_stub_chassis_enable_calls++; g_stub_chassis.enabled = 1u; } }
 int g_stub_lift_stop_calls = 0;
 void Lift_Stop(void) { g_stub_lift_stop_calls++; }
 uint8_t Lift_SetHeight(float mm) { g_stub_lift_target = mm; return 0u; }

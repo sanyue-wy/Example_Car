@@ -49,7 +49,7 @@ typedef struct
   volatile uint32_t rx_count;  /* 收到数据事件次数 */
   volatile uint32_t rx_error;  /* 接收(重启 DMA 等)失败次数 */
   volatile uint32_t tx_count;  /* 成功发送次数 */
-  volatile uint32_t tx_error;  /* 发送失败次数(上一次 DMA 未发完等) */
+  volatile uint32_t tx_error;  /* 发送失败次数(上一次发送未完成/外设忙等) */
   volatile uint32_t err_count; /* HAL_UART_ErrorCallback 触发次数(噪声/溢出等) */
 } UART_PortStats_t;
 
@@ -61,9 +61,12 @@ typedef struct UART_PortObject UART_PortObject;
   * @param  data 指向该端口的接收缓冲区(即 Init 时传入的缓冲)
   * @param  size 本次实际收到的字节数(从缓冲区起始算起)
   * @note   data 只在回调期间有效; 驱动在回调返回后会重新武装接收,
-  *         需要留存数据请在回调内自行拷贝, 且回调应尽快返回
+  *         需要留存数据请在回调内自行拷贝, 且回调应尽快返回。
+  *         DMA 模式的半满(HT)事件不回调, 只回调空闲/收满, data 从缓冲起始处
+  *         开始、size 为本次整段长度
   */
 typedef void (*UART_RxCallback_t)(UART_PortObject *port, uint8_t *data, uint16_t size);
+typedef void (*UART_ErrorCallback_t)(UART_PortObject *port);
 
 /**
   * @brief  UART 端口对象
@@ -73,6 +76,7 @@ struct UART_PortObject
   const char          *name;            /* 调试用名字, 如 "USART1" */
   UART_HandleTypeDef  *huart;           /* 底层 HAL 句柄 */
   UART_RxCallback_t    on_rx;           /* 接收回调 */
+  UART_ErrorCallback_t on_error;        /* HAL 接收错误回调, 可为 NULL */
   uint8_t             *rx_buffer;       /* 接收缓冲区(调用方持有) */
   uint16_t             rx_buffer_size;  /* 接收缓冲区长度 */
   uint8_t             *periodic_tx_data;/* 周期发送缓冲, NULL 表示不发送 */
@@ -94,7 +98,8 @@ extern UART_PortObject uart1_port;
 void Driver_UART1_Init(void);
 
 uint8_t UART_Port_Init(UART_PortObject *port, UART_HandleTypeDef *huart, const char *name,
-                       UART_RxCallback_t on_rx, uint8_t *rx_buffer, uint16_t rx_buffer_size);
+                       UART_RxCallback_t on_rx, UART_ErrorCallback_t on_error,
+                       uint8_t *rx_buffer, uint16_t rx_buffer_size);
 uint8_t UART_Port_Send(UART_PortObject *port, uint8_t *data, uint16_t length);
 uint8_t UART_Port_TxBusy(UART_PortObject *port);
 int    UART_Port_Printf(UART_PortObject *port, const char *fmt, ...);

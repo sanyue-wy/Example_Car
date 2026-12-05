@@ -704,7 +704,18 @@ void App_InitDrivers(void)
         ch_cfg.invert_mask        = CHASSIS_INVERT_MASK;
         ch_cfg.feedback_invert_mask = CHASSIS_FEEDBACK_INVERT_MASK;
 
-        if (Chassis_Init(&s_chassis, &ch_cfg, Chassis_GetAT8236Ops(), &s_board) == 0U)
+        const Chassis_MotorOps_t *motor_ops = Chassis_GetAT8236Ops();
+#if (RUN_MODE == RUN_DEBUG) && \
+    ((speed_dir_debug == 1) || (single_motor_safe_probe == 1) || \
+     (chassis_dist_debug == 1))
+        /* Recovery/probe startup must coast rather than initialize the board
+           with $spd:0, since the current board's zero-target loop is untrusted. */
+        static Chassis_MotorOps_t recovery_ops;
+        recovery_ops = *motor_ops;
+        recovery_ops.hold = recovery_ops.coast;
+        motor_ops = &recovery_ops;
+#endif
+        if (Chassis_Init(&s_chassis, &ch_cfg, motor_ops, &s_board) == 0U)
         {
             s_chassis_ok = 1U;
             ChassisMotion_Bind(&s_chassis);
@@ -789,7 +800,8 @@ void App_InitDrivers(void)
         else
         {
             /* CRH 偏移为 (pin-8)<<2: PB12 为 16([19:16]), PC13 为 20([23:20])。
-               PB12 保留既有兼容判定 {0x8, 0xA}, 不接受复位浮空输入。 */
+               STM32F1 的上拉/下拉输入只能是 nibble 0x8 (MODE=00,CNF=10)，且
+               ODR=1 才选择上拉；拒绝 0xA(AF 开漏输出)及下拉，避免误认急停/启动输入。 */
             uint32_t crh = (GPIOB->CRH >> 16) & 0xFU;
 
             /* PC13: 通用推挽/开漏(CNF=00/01), MODE!=0, 仅接受 {1,2,3,5,6,7}。
@@ -799,7 +811,7 @@ void App_InitDrivers(void)
             uint32_t crh_c = (GPIOC->CRH >> 20) & 0xFU;
 
             if (((crh_c & 0x8U) != 0U) || ((crh_c & 0x3U) == 0U) ||
-                ((crh != 0x8U) && (crh != 0xAU)))
+                (crh != 0x8U) || ((GPIOB->ODR & START_KEY_PIN) == 0U))
             {
                 s_hw_missing = 1U;
             }
