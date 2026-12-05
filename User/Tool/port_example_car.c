@@ -52,6 +52,9 @@ extern bool DrvUart1_WriteFrameAsync(const uint8_t *frame, uint16_t len, bool is
  *============================================================================*/
 static uint8_t  s_core_inited = 0u;          /* BtDbg_Init 是否已调用 */
 static uint8_t  s_motion_active = 0u;        /* 有需要跟踪终态或 timeout 的动作在跑 */
+/* 收到无法解析的帧导致的停车必须锁存: 否则 port_retry_single / port_service_board
+ * 会在下一次 tick 把目标重新发出去, 等于停车失败。只有新的合法动作指令才清。 */
+static uint8_t  s_garbage_stop = 0u;
 static uint8_t  s_motion_is_chassis = 0u;    /* 当前动作是否由底盘轮驱动(FB 守卫只对底盘有效) */
 static uint8_t  s_motion_is_cmotion = 0u;    /* 当前动作是否由 ChassisMotion 状态机管理 */
 #if (DEBUG_VISION_ENABLE == 1)
@@ -248,6 +251,7 @@ static uint8_t port_on_estop(void)
 static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
                                   float target, uint16_t timeout_ms)
 {
+    if (mode != 0u) { s_garbage_stop = 0u; }   /* 只有新的合法动作指令才解除锁存 */
     if (motor_id <= 3u)
     {
         struct AT8236_Object *board = App_GetBoard();
@@ -401,6 +405,8 @@ static uint8_t port_on_chassis_move(uint8_t mode, float value,
                                     float speed, uint16_t timeout_ms)
 {
     float spd = (speed < 0.0f) ? -speed : speed;
+
+    if (mode != 0u) { s_garbage_stop = 0u; }   /* 只有新的合法动作指令才解除锁存 */
 
     switch (mode)
     {
@@ -611,6 +617,7 @@ static void port_garbage_guard(void)
     s_last_bad = bad;
     if (s_motion_active != 0u)
     {
+        s_garbage_stop = 1u;   /* 锁存: 重发/恢复路径不得把目标再发出去 */
         port_soft_stop();
         BtDbg_NotifyMotionDone();
     }
@@ -685,7 +692,10 @@ static void port_service_board(uint32_t now)
 {
     AT8236_Object *board = App_GetBoard();
     const Chassis_Object *ch = App_GetChassis();
-    uint32_t primask = __get_PRIMASK();
+    uint32_t primask;
+
+    if (s_garbage_stop != 0u) { return; }   /* 锁存期间不做任何恢复/配置 */
+    primask = __get_PRIMASK();
     __disable_irq();
     if (board == NULL) { goto out; }
     if (s_pid_recovering &&
@@ -864,8 +874,15 @@ static void port_motion_timeout(void)
 
 static void port_retry_single(uint32_t now)
 {
-    uint32_t primask = __get_PRIMASK();
+    uint32_t primask;
     const Chassis_Object *ch;
+
+    if (s_garbage_stop != 0u)
+    {
+        port_soft_stop();   /* 锁存期间禁止重发; 停车优先于一切 */
+        return;
+    }
+    primask = __get_PRIMASK();
     __disable_irq();
     ch = App_GetChassis();
     if (s_single_wheel_active)
@@ -944,10 +961,11 @@ void PortExampleCar_Run(uint32_t now)
     }
 
     PortExampleCar_TelemetryTick(now);
-    port_garbage_guard();         /* 运动中收到无法解析的帧 = 立即停车(替代台架字节嗅探) */
     port_fb_guard(now);           /* 先处理故障/停车请求, 上报恢复不能抢 STOP。 */
     port_retry_single(now);
     port_service_board(now);       /* PID 重启补发 + 离线 >2s 的节流恢复, 从不 flash_reset。 */
+    /* 必须放在重发/恢复之后: 先置锁存再让重发路径看到它, 否则这一拍会把目标再发出去 */
+    port_garbage_guard();
 }
 
 #else  /* DEBUG_VISION_ENABLE == 0: 核心接入整体编译为空 */
