@@ -67,19 +67,22 @@ extern "C" {
   * 硬件/工程约束(无法封装掉, 迁移时注意):
   * 1. 本工程用 USART2(PA2=TX -> 驱动板 RX2, PA3=RX <- 驱动板 TX2), GND 共地;
   *    驱动板逻辑电平 3.3V, 不要接 5V 串口电平;
-  * 2. drv_uart 的接收是 DMA + 空闲线中断, 因此 CubeMX 必须给 USART2 同时开
-  *    RX/TX DMA(STM32F103: DMA1 Channel6/Channel7)并使能对应 NVIC 中断,
-  *    否则 UART_Port_Init 返回 3, 本驱动 Init 失败(见 uart_init_ret);
+  * 2. drv_uart 的接收是 RX DMA + 空闲线中断, 因此 CubeMX 必须给 USART2 开
+  *    USART2_RX DMA(STM32F103: DMA1 Channel6)并使能 NVIC 中断; 发送走
+  *    TXE/TC 中断, 不需要 TX DMA。没有 RX DMA 时 UART_Port_Init 会退回
+  *    中断接收但帧边界更易受高负载影响, 驱动板请务必配置 (见 uart_init_ret);
   * 3. 配置指令带 flash 写, 两条之间至少间隔 ~100ms; PID 指令会让驱动板重启,
   *    正常使用不要反复下发, 保持驱动板出厂 PID 即可;
   * 4. $spd 是"保持型"指令: 发一次后驱动板持续按该速度闭环运行, 不会超时停车;
   *    需要停车必须显式发 $spd:0,0,0,0# 或 $pwm:0,0,0,0#。本驱动的
   *    command_timeout_ms 只在本对象 Task 仍被调用时才起作用;
-  * 5. 本工程电机 JCA25-370-103K: 11 线霍尔编码器、减速比 103、12V 空载
-  *    85rpm(约 0.3m/s @67mm 轮), 因此速度指令实际可用范围约 ±300mm/s,
-  *    再大只会饱和; 编码器分辨率 11×4×103 = 4532 计数/输出轴圈;
-  * 6. 电机类型选 2(310): 按手册, 编码器 A/B 分别接驱动板 A/B 口时选 310;
-  * 若现场 A/B 接反导致闭环飞车, 先调换电机线序, 不要用改 mtype 来掩盖;
+  * 5. 底盘基线 JGA25-370-103K(2026-12-05 用户确认): 11 线霍尔编码器、
+  *    减速比103、轮径60mm; JGA资料表空载60rpm、额定46rpm, 对应约188/145mm/s。
+  *    不得混用 CGM25-370 的100减速比/85rpm资料; 实际速度能力仍需验证。
+  *    编码器分辨率按四倍频为11×4×103 = 4532计数/输出轴圈;
+  * 6. 按板手册, A/B分别接驱动板A/B时选2(310); 电机名含370不能决定mtype。
+  *    当前板内类型1与主控候选2不一致, 相序未验证。闭环异常先断电排查,
+  *    不以改方向掩码、盲换线或直接写mtype代替相序验证;
   * 7. 驱动板单路持续 4A, 电机 12V 供电与主控 3.3V 必须共地。
   ******************************************************************************
   */
@@ -100,10 +103,10 @@ typedef enum
   */
 typedef enum
 {
-  AT8236_OK         = 0, /* 成功(已交给 DMA 发送) */
+  AT8236_OK         = 0, /* 成功(已交给 UART 中断发送) */
   AT8236_ERR_PARAM  = 1, /* 参数错误/未初始化 */
   AT8236_ERR_UART   = 2, /* 串口端口初始化失败(见 uart_init_ret) */
-  AT8236_ERR_BUSY   = 3, /* 上一帧 DMA 尚未发完, 本帧未发送 */
+  AT8236_ERR_BUSY   = 3, /* 上一帧尚未发完, 本帧未发送 */
   AT8236_ERR_RANGE  = 4  /* 配置值超出协议范围 */
 } AT8236_Result_e;
 
@@ -116,9 +119,9 @@ typedef struct
   UART_HandleTypeDef *huart;             /* 底层串口句柄(本工程 &huart2) */
 
   AT8236_MotorType_e  motor_type;        /* 电机类型, 默认 310 */
-  uint16_t            encoder_lines;     /* 编码器每转相位线数, JCA25-370 为 11 */
-  uint16_t            gear_ratio;        /* 减速比, JCA25-370-103K 为 103 */
-  float               wheel_diameter_mm; /* 轮径 mm, 默认 67.0 */
+  uint16_t            encoder_lines;     /* 编码器每转相位线数, JGA25-370 为 11 */
+  uint16_t            gear_ratio;        /* 减速比, JGA25-370-103K 为 103 */
+  float               wheel_diameter_mm; /* 轮径 mm, 默认 60.0 */
   uint16_t            deadzone;          /* PWM 死区 0~3600, 默认 1600 */
 
   float               pid_kp;            /* 闭环 PID, 仅 ConfigPID 时下发 */
@@ -141,8 +144,10 @@ typedef struct
   volatile uint32_t ack_frames;   /* 配置指令回显(指令+OK)帧数 */
   volatile uint32_t parse_errors; /* 字段数/格式不符的帧数 */
   volatile uint32_t overflow;     /* 超长帧/缓冲溢出丢弃次数 */
-  volatile uint32_t tx_ok;        /* 成功交给 DMA 的指令数 */
-  volatile uint32_t tx_busy;      /* DMA 忙而跳过的指令数 */
+  volatile uint32_t text_lines;   /* 可选诊断: 帧外完整文本行, 不视为 ACK */
+  volatile uint32_t text_overflow;/* 超长帧外文本行, 整行丢弃 */
+  volatile uint32_t tx_ok;        /* 成功交给 UART 发送的指令数 */
+  volatile uint32_t tx_busy;      /* 上一帧未发完而跳过的指令数 */
   volatile uint32_t sat_count;    /* 速度/PWM 被限幅的次数 */
   volatile uint32_t timeout_stops;/* 指令看门狗触发停车次数 */
 } AT8236_Stats_t;
@@ -172,7 +177,17 @@ struct AT8236_Object
   volatile float   speed_mmps[AT8236_MOTOR_NUM];    /* 速度 mm/s */
   volatile float   battery_v;                       /* 电池电压 V */
   char             last_response[AT8236_FRAME_MAX]; /* 最近一条非数据帧原文 */
+  /* Optional CR/LF text outside $...# (read_flash on firmware 1.7.3).
+   * Shares response_ctx; RX context, transient string, no blocking/printing.
+   * Diagnostic only: never updates feedback validity or protocol ACK counts. */
+  void (*on_text_line)(void *ctx, const char *line);
+  void *response_ctx;
+  char     text_line[AT8236_FRAME_MAX];
+  uint16_t text_len;
+  uint8_t  text_discard;
   volatile uint32_t last_rx_ms;                     /* 最近一帧时间(HAL_GetTick) */
+  volatile uint32_t last_total_rx_ms;               /* 最近有效完整 MAll 时间, Init=0 */
+  volatile uint8_t  totals_valid;                   /* 重启后须重新收到有效 MAll */
   volatile uint32_t frame_seq;                      /* 帧序号, 用于在线判断 */
 
   /* 上报开关缓存 */
@@ -232,6 +247,10 @@ int32_t AT8236_GetEncoderDelta(const AT8236_Object *dev, uint8_t index);
 float   AT8236_GetSpeedMmps(const AT8236_Object *dev, uint8_t index);
 float   AT8236_GetBatteryVoltage(const AT8236_Object *dev);
 uint8_t AT8236_IsOnline(const AT8236_Object *dev, uint32_t now_ms, uint32_t timeout_ms);
+/** 完整有效 MAll 的年龄 <= timeout_ms (含边界), uint32_t tick 回绕安全。
+ *  Init/PID/恢复出厂后须重新收到 MAll; ACK/MSPD/坏帧不算反馈。
+ */
+uint8_t AT8236_HasFreshTotals(const AT8236_Object *dev, uint32_t now_ms, uint32_t timeout_ms);
 const char *AT8236_GetLastResponse(const AT8236_Object *dev);
 
 #ifdef __cplusplus

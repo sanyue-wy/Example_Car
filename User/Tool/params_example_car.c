@@ -30,6 +30,8 @@ float   g_ec_motion_target    = 0.0f;    /* 运动状态机目标(只读镜像) 
 float   g_ec_hold_count       = 0.0f;    /* 底盘 HOLD 次数(只读镜像) */
 float   g_ec_cmd_busy         = 0.0f;    /* 底盘下发忙次数(只读镜像) */
 float   g_ec_task_count       = 0.0f;    /* 底盘 Task 次数(只读镜像) */
+uint8_t g_ec_bd_ready         = 0u;      /* 新鲜有效 MAll 且无 PID 待提交/恢复 */
+uint8_t g_ec_pid_pending      = 0u;      /* RAM 期望值待提交或重启/反馈恢复, 非 Flash ACK */
 uint8_t g_ec_estop_reset      = 0u;      /* 写 1 = 解除急停锁存(执行后自动清零) */
 
 float   g_ec_heading_kp       = 1.0f;    /* 航向环 Kp (里程计推算) */
@@ -88,6 +90,8 @@ const btdbg_param_t g_example_car_params[] = {
     BTDBG_PARAM("HOLD_COUNT",      g_ec_hold_count,       BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1e9f),
     BTDBG_PARAM("CMD_BUSY",        g_ec_cmd_busy,         BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1e9f),
     BTDBG_PARAM("TASK_COUNT",      g_ec_task_count,       BTDBG_F32, BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1e9f),
+    BTDBG_PARAM("BD_READY",        g_ec_bd_ready,         BTDBG_U8,  BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1.0f),
+    BTDBG_PARAM("PID_PENDING",     g_ec_pid_pending,      BTDBG_U8,  BTDBG_RO,  BTDBG_W_ANY,      0.0f, 1.0f),
 
     /* 动作型参数: 写 1 -> 显式解除急停/故障锁存(执行后自动清回 0).
      * 安全设计: 急停锁存只能由操作员显式复位, 发运动指令**不会**顺带解除. */

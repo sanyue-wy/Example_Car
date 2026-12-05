@@ -11,6 +11,9 @@
  * @note    开关顺序与验证方法:
  *            1. uart_debug        USART1 打印自检(波特率见 uart_config.h)
  *            2. encoder_debug     TIM2 升降编码器: 手转丝杆, 打印计数/方向(不动作)
+ *           2a. encoder_dir_debug 逐轮编码器方向: 手推整车, 只读 MAll(不驱动电机)
+ *           2b. wheel_probe_debug M1~M4 逐轮转向+A/B相序(开环PWM, 必须架空!)
+ *           2c. speed_dir_debug  暂为只停车恢复: 持续 PWM 零输出, 禁止自动运动
  *            3. motor_open_debug  AT8236 四轮 +-200mm/s 正反转(车架空!)
  *            4. motor_pid_debug   AT8236 速度阶跃, 串口看超调/稳态误差(车架空!)
  *            5. servo_debug       铲斗输出 135° 调零位并保持(舵机会动!)
@@ -54,6 +57,24 @@
 #ifndef chassis_debug
 #define chassis_debug       0   /* 7. 直行/转角标定, 车会跑! */
 #endif
+#ifndef chassis_20cm_debug
+#define chassis_20cm_debug  0   /* 独立 opt-in: 上电自动前进 200mm, 实车会跑! */
+#endif
+#ifndef chassis_dist_debug
+#define chassis_dist_debug  0   /* 整车定距: 串口 G 启动, 默认 100mm/50mm/s, 车会跑! */
+#endif
+#ifndef bench_debug
+#define bench_debug         0   /* 台架统一控制台: S/E/X/R/M/D 串口命令, 会动! */
+#endif
+#ifndef encoder_dir_debug
+#define encoder_dir_debug   0   /* 逐轮编码器方向: 只读, 不驱动电机, 手动推车 */
+#endif
+#ifndef wheel_probe_debug
+#define wheel_probe_debug   0   /* M1~M4 逐轮转向+A/B相序: 会动, 必须架空! */
+#endif
+#ifndef speed_dir_debug
+#define speed_dir_debug     0   /* SpeedDir 只停车恢复, 不发非零速度 */
+#endif
 #ifndef test_4_debug
 #define test_4_debug        0  /* 第四次检查 (台架用, 默认关): 置 1 时比赛/Match 构建会 #error */
 #endif
@@ -62,6 +83,9 @@
 #endif
 #ifndef single_motor_debug
 #define single_motor_debug  0  /* 9. 单电机测试, 电机会转! */
+#endif
+#ifndef single_motor_safe_probe
+#define single_motor_safe_probe 0 /* M1 一次性低速闭环探测, USART1 单字节启动 */
 #endif
 
 /* ---- 9 的通道选择: single_motor_debug=1 时, 下面四个必须有且只有一个为 1 ----
@@ -115,8 +139,10 @@
  *============================================================================*/
 #define DEBUG_LAYER_SUM  (uart_debug + encoder_debug + motor_open_debug + \
                           motor_pid_debug + servo_debug + lift_debug + \
-                          chassis_debug + script_debug + single_motor_debug + \
-                          test_4_debug)
+                          chassis_debug + chassis_20cm_debug + chassis_dist_debug + \
+                          bench_debug + encoder_dir_debug + \
+                          wheel_probe_debug + speed_dir_debug + script_debug + \
+                          single_motor_debug + test_4_debug)
 
 #if DEBUG_LAYER_SUM > 1
 #error "debug_config.h: 一次只能打开一个分层检测层"
@@ -133,13 +159,48 @@
 #error "debug_config.h: motor1..4 已置 1 但 single_motor_debug=0, 请把模式也打开"
 #endif
 
+#if (single_motor_safe_probe == 1) && \
+    ((single_motor_debug != 1) || (motor1_test != 1) || \
+     (motor2_test != 0) || (motor3_test != 0) || (motor4_test != 0) || \
+     (single_motor_loop != 0))
+#error "safe single-motor probe requires M1 and closed-loop mode"
+#endif
+
+#if (single_motor_safe_probe == 1) && \
+    ((RUN_MODE != RUN_DEBUG) || (DEBUG_VISION_ENABLE != 0) || \
+     (defined(BTDBG_BOARD_PROVISION) && (BTDBG_BOARD_PROVISION != 0)) || \
+     (defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET != 0)))
+#error "single-motor probe requires RUN_DEBUG with vision/provision/reset disabled"
+#endif
+
 /* 比赛固件里不允许任何调试层, 也不允许蓝牙 */
 #if (RUN_MODE == RUN_MATCH) && (DEBUG_LAYER_SUM > 0)
 #error "debug_config.h: RUN_MODE==RUN_MATCH 时所有分层检测宏必须为 0"
 #endif
 
+#if ((chassis_20cm_debug == 1) || (chassis_dist_debug == 1) || \
+     (bench_debug == 1) || \
+     (encoder_dir_debug == 1) || (wheel_probe_debug == 1) || \
+     (speed_dir_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
+#error "debug_config.h: ASCII debug layers require DEBUG_VISION_ENABLE=0"
+#endif
+
+/* 整车定距会真的开动: 禁止与写板参数/恢复出厂同时编进来 */
+#if ((chassis_dist_debug == 1) || (bench_debug == 1)) && \
+    ((defined(BTDBG_BOARD_PROVISION) && (BTDBG_BOARD_PROVISION != 0)) || \
+     (defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET != 0)))
+#error "bench motion layers forbid board provisioning and factory reset"
+#endif
+
 #if (RUN_MODE == RUN_MATCH) && (DEBUG_VISION_ENABLE == 1)
 #error "DEBUG_VISION_ENABLE must be 0 in RUN_MATCH"
+#endif
+
+/* Recovery must not silently inherit a provisioning/reset build option. */
+#if (speed_dir_debug == 1) && \
+    ((defined(BTDBG_BOARD_PROVISION) && (BTDBG_BOARD_PROVISION != 0)) || \
+     (defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET != 0)))
+#error "SpeedDir read-only recovery forbids board provisioning and factory reset"
 #endif
 
 #endif /* __DEBUG_CONFIG_H__ */

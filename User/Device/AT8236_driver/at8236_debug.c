@@ -23,16 +23,18 @@
      收尾: 关上报 + 滑行停车 + 汇总
    每项 [PASS]/[FAIL], 只跑一轮, 不复位重跑。
 
-   本工程电机 JCA25-370-103K(12V 4W 减速电机 + 霍尔编码器):
-   - 编码器 11 线, 减速比 103, 输出轴一圈 11×4×103 = 4532 计数;
-   - 12V 空载 85rpm, 67mm 轮对应约 0.30m/s, 所以速度测试用 150mm/s;
+   底盘电机 JGA25-370-103K(2026-12-05 用户确认规格, 不混用CGM表):
+   - 编码器11线, 减速比103, 四倍频后输出轴一圈11×4×103 = 4532计数;
+   - JGA表空载60rpm、额定46rpm, 60mm轮理论约188/145mm/s;
+     下列旧版150mm/s自检不是已验证安全测试, 闭环故障排除前禁止运行本层;
    - 资料明确"禁止堵转或瞬间负载反转", 所以正反转之间必须滑行;
    - 速度闭环依赖 $mline/$mphase/$wdiameter 配置正确, 否则轮子会飞车或
      速度读数不对 —— 本自检先写配置再使能上报。
 
    注意:
-   1. CubeMX 必须给 USART2 打开 RX/TX DMA(drv_uart 用 DMA + 空闲中断),
-      否则 Init 返回 AT8236_ERR_UART, 本文件会打印具体步骤;
+   1. CubeMX 必须给 USART2 打开 USART2_RX DMA(DMA1 Ch6, drv_uart 用
+      DMA + 空闲中断); TX 走中断发送, 不需要 TX DMA。缺 RX DMA 时
+      drv_uart 退回中断接收, 自检会打印提示;
    2. 配置指令写驱动板 flash, 两次之间留 150ms; PID 指令会让驱动板重启,
       本自检不下发 PID, 保持出厂值;
    3. M1~M4 的物理安装方向可能左右镜像, 因此方向判定不用绝对正负, 而是
@@ -270,9 +272,9 @@ void AT8236_Debug_Init(void)
                      "[at8236] Init FAIL ret=%u uart_init_ret=%u\r\n",
                      (unsigned)ret, (unsigned)s_dev.uart_init_ret);
     UART_Port_Printf(&uart1_port,
-                     "[at8236] drv_uart needs USART2 RX/TX DMA. CubeMX: USART2 -> "
-                     "DMA Settings -> add USART2_RX (DMA1 Ch6) and USART2_TX "
-                     "(DMA1 Ch7); NVIC enable DMA1_Channel6/7 IRQ; regenerate.\r\n");
+                     "[at8236] drv_uart wants USART2_RX DMA (DMA1 Ch6) for stable "
+                     "framing; TX uses interrupts. CubeMX: USART2 -> DMA Settings -> "
+                     "add USART2_RX; NVIC enable DMA1_Channel6 IRQ; regenerate.\r\n");
     UART_Port_Printf(&uart1_port,
                      "[at8236] wiring: PA2->board RX2, PA3<-board TX2, GND common, "
                      "board motor supply 12V.\r\n");
@@ -282,7 +284,7 @@ void AT8236_Debug_Init(void)
   UART_Port_Printf(&uart1_port,
                    "[at8236] test start: 4 motors WILL spin, keep wheels free!\r\n");
   UART_Port_Printf(&uart1_port,
-                   "[at8236] JCA25-370-103K: 11 lines x 103 ratio, wheel=%ldmm, "
+                   "[at8236] JGA25-370-103K: 11 lines x 103 ratio, wheel=%ldmm, "
                    "deadzone=%u; config writes board flash, wait %ums between cmds\r\n",
                    AtdRound(s_dev.cfg.wheel_diameter_mm),
                    (unsigned)s_dev.cfg.deadzone,

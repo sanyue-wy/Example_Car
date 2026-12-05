@@ -17,6 +17,9 @@
 
 /* ---- HAL ---- */
 uint32_t HAL_GetTick(void);
+uint32_t __get_PRIMASK(void);
+void __disable_irq(void);
+void __set_PRIMASK(uint32_t value);
 
 /* ---- USART1 端口对象 (镜像 drv_uart.h 的 on_rx 契约) ---- */
 struct UART_PortObject;
@@ -28,11 +31,24 @@ struct UART_PortObject
 extern UART_PortObject uart1_port;
 
 /* ---- 业务层 ---- */
-struct AT8236_Object;
-typedef struct AT8236_Object AT8236_Object;
-struct Chassis_Object;
-typedef struct Chassis_Object Chassis_Object;
+typedef struct AT8236_Object
+{
+    UART_PortObject uart;
+    uint32_t last_total_rx_ms;
+} AT8236_Object;
+#define AT8236_ERR_BUSY 3u
+typedef struct Chassis_Object
+{
+    volatile uint8_t hold_pending;
+    volatile uint8_t coast_pending;
+    volatile uint8_t external_control;
+    uint8_t enabled;
+} Chassis_Object;
+void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled);
+uint8_t AT8236_HasFreshTotals(const AT8236_Object *dev, uint32_t now, uint32_t timeout);
 const Chassis_Object *App_GetChassis(void);
+uint8_t UART_Port_TxBusy(UART_PortObject *port);
+uint8_t AT8236_IsOnline(const AT8236_Object *dev, uint32_t now, uint32_t timeout);
 
 struct AT8236_Object *App_GetBoard(void);
 uint8_t AT8236_SetSpeedArray(struct AT8236_Object *dev, const int16_t *speed);

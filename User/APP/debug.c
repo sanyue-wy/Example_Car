@@ -12,6 +12,28 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "debug.h"
+#if (chassis_20cm_debug == 1)
+#include "debug_chassis_20cm.h"
+#endif
+#if (encoder_dir_debug == 1)
+#include "debug_encoder_dir.h"
+#endif
+#if (wheel_probe_debug == 1)
+#include "debug_wheel_probe.h"
+#endif
+#if (chassis_dist_debug == 1)
+#include "debug_chassis_20cm.h"
+#include "debug_serial_gate.h"
+#endif
+#if (bench_debug == 1)
+#include "bench_cmd.h"
+#endif
+#if (speed_dir_debug == 1)
+#include "debug_stop_guard.h"
+#endif
+#if (single_motor_safe_probe == 1)
+#include "debug_speed_probe.h"
+#endif
 
 #if (RUN_MODE != RUN_MATCH)
 
@@ -32,6 +54,7 @@
 #include "usart.h"
 #include "uart_config.h"
 #include "main.h"
+#include <math.h>
 
 #if (DEBUG_VISION_ENABLE == 1)
 #include "debug_vision.h"
@@ -55,9 +78,37 @@
 static uint32_t s_last_print_ms __attribute__((unused));
 #endif
 
+/*==============================================================================
+ * 存活心跳: PC13 每秒翻转一次 + 终端每秒一行.
+ *
+ * 主循环卡死(阻塞等 UART/Flash、长临界区、HardFault)时灯停、终端停,
+ * 台架上据此判断固件是否还活着; 只翻一个 GPIO, 不影响任何测试时序.
+ * 可视化构建(app_log 为空实现)只闪灯不打印, 避免污染二进制通道.
+ *============================================================================*/
+#define DBG_ALIVE_PERIOD_MS 1000U
+
+static void debug_alive_tick(uint32_t now_ms)
+{
+    static uint32_t s_next_ms = 0U;
+    static uint32_t s_beats   = 0U;
+
+    if ((int32_t)(now_ms - s_next_ms) < 0)
+    {
+        return;
+    }
+    s_next_ms = now_ms + DBG_ALIVE_PERIOD_MS;
+    s_beats++;
+
+    HAL_GPIO_TogglePin(STATUS_LED_GPIO_Port, STATUS_LED_Pin);
+    DBG("[alive] beat=%lu tick=%lu\r\n",
+        (unsigned long)s_beats, (unsigned long)now_ms);
+}
+
 /* 控制节拍实现标记: 某些层需要自己跑 Chassis_Task, 用一个宏统一开关 */
 #if (motor_open_debug == 1) || (motor_pid_debug == 1) || \
-    (chassis_debug == 1)    || (script_debug == 1)    || \
+    (chassis_debug == 1)    || (chassis_20cm_debug == 1) || \
+    (chassis_dist_debug == 1) || (bench_debug == 1) || \
+    (script_debug == 1)    || \
     (test_4_debug == 1)     || (DEBUG_VISION_ENABLE == 1)
 /* 可视化通道(0x32 轮速 / 0x34 底盘动作)同样要靠 Chassis_Task + ChassisMotion_Tick
  * 推进, 否则指令被接受、状态机也建好了, 但轮子不会动. */
@@ -231,6 +282,952 @@ static void Debug_Run(uint32_t now)
  *   电机/接线/方向。编译条件: single_motor_debug==1 且 motor1..4 恰好一个为 1
  *   (debug_config.h 已用 #error 保证)。
  *============================================================================*/
+/*==============================================================================
+ * bench_debug —— 台架统一控制台(串口命令, 会真的开动!)
+ *
+ *   把"单电机转向 / 编码器方向 / 整车定距 / 停车"收敛到同一层,
+ *   解析在 bench_cmd.c(纯逻辑, 有宿主用例), 这里只负责执行与打印。
+ *      S 状态   E 编码器观察   X 立即停车   R 复位
+ *      M<ch> [ms] [mmps]  单通道短脉冲(默认 200ms / 50mm/s)
+ *      D [mm] [mmps]      整车定距(默认 100mm / 50mm/s)
+ *   运动期间收到任何串口字节 = 立即零 PWM 停车; 所有动作都有硬性上限。
+ *============================================================================*/
+#elif (bench_debug == 1)
+
+#define BENCH_LINE_MAX        24U
+#define BENCH_WATCH_MS       250U
+#define BENCH_FEEDBACK_MAX_MS 1500U
+#define BENCH_DIST_TIMEOUT_MS 8000U
+
+typedef enum
+{
+    BENCH_IDLE = 0,
+    BENCH_ENCODER,
+    BENCH_MOTOR,
+    BENCH_DIST
+} BenchState;
+
+static struct
+{
+    volatile char    line[BENCH_LINE_MAX];
+    volatile uint8_t len;
+    volatile uint8_t line_ready;
+    volatile uint8_t overflow;
+    volatile uint8_t busy;       /* 有动作在跑: 收到任何字节就停车 */
+    volatile uint8_t stop_req;
+    char             cmd[BENCH_LINE_MAX];
+    uint8_t          cmd_len;
+} s_bc;
+
+static BenchState s_bc_state;
+static uint32_t   s_bc_next_ms;
+static uint32_t   s_bc_deadline_ms;
+static uint8_t    s_bc_channel;
+static int16_t    s_bc_speed;
+static int32_t    s_bc_base[AT8236_MOTOR_NUM];
+static int32_t    s_bc_target_mm;
+
+static void bench_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
+{
+    (void)port;
+    if ((data == 0) || (size == 0U))
+    {
+        s_bc.stop_req = 1U;
+        return;
+    }
+    /* 运动中任何输入都当作急停, 不再解析内容 */
+    if (s_bc.busy != 0U)
+    {
+        s_bc.stop_req = 1U;
+        return;
+    }
+
+    for (uint16_t i = 0U; i < size; ++i)
+    {
+        char c = (char)data[i];
+        if ((c == '\r') || (c == '\n'))
+        {
+            if ((s_bc.len > 0U) && (s_bc.line_ready == 0U))
+            {
+                uint8_t n = s_bc.len;
+                for (uint8_t k = 0U; k < n; ++k) { s_bc.cmd[k] = s_bc.line[k]; }
+                s_bc.cmd[n] = '\0';
+                s_bc.cmd_len = n;
+                s_bc.line_ready = 1U;
+            }
+            s_bc.len = 0U;
+        }
+        else if (s_bc.len < (BENCH_LINE_MAX - 1U))
+        {
+            s_bc.line[s_bc.len] = c;
+            s_bc.len = (uint8_t)(s_bc.len + 1U);
+        }
+        else
+        {
+            s_bc.overflow = 1U;
+            s_bc.len = 0U;
+        }
+    }
+}
+
+static void bench_uart_error(UART_PortObject *port)
+{
+    (void)port;
+    s_bc.stop_req = 1U;
+}
+
+static void bench_snapshot(int32_t out[AT8236_MOTOR_NUM])
+{
+    AT8236_Object *bd = App_GetBoard();
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    for (uint8_t i = 0U; i < AT8236_MOTOR_NUM; ++i)
+    {
+        out[i] = (bd != NULL) ? bd->encoder_total[i] : 0;
+    }
+    __set_PRIMASK(primask);
+}
+
+static uint8_t bench_fresh(uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+    return (uint8_t)((bd != NULL) &&
+                     AT8236_HasFreshTotals(bd, now, BENCH_FEEDBACK_MAX_MS));
+}
+
+/* 统一停车出口: 先撤底盘动作请求, 再让驱动板滑行(本层 hold 已被覆盖成 $pwm:0) */
+static void bench_stop(void)
+{
+    AT8236_Object *bd = App_GetBoard();
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    if (ch != NULL) { ChassisMotion_Hold(); }
+    if (bd != NULL) { (void)AT8236_Coast(bd); }
+    s_bc.busy = 0U;
+    s_bc_state = BENCH_IDLE;
+}
+
+static void bench_print_status(uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    int32_t counts[AT8236_MOTOR_NUM];
+    uint32_t age_ms = 0U;
+    Chassis_Odometry_t odom = {0};
+
+    if (bd == NULL || ch == NULL)
+    {
+        DBG("[bench] chassis/AT8236 未就绪\r\n");
+        return;
+    }
+    bench_snapshot(counts);
+    if (bd->totals_valid != 0U)
+    {
+        int32_t diff = (int32_t)(now - bd->last_total_rx_ms);
+        age_ms = (diff > 0) ? (uint32_t)diff : 0U;
+    }
+    else
+    {
+        age_ms = 9999U;
+    }
+    Chassis_GetOdometry(ch, &odom);
+    DBG("[bench] fresh=%u age=%lums M1=%ld M2=%ld M3=%ld M4=%ld\r\n",
+        (unsigned)bench_fresh(now), (unsigned long)age_ms,
+        (long)counts[0], (long)counts[1], (long)counts[2], (long)counts[3]);
+    DBG("[bench] odom x=%ld y=%ld rx=%lu MAll=%lu MSpd=%lu tx=%lu busy=%lu\r\n",
+        (long)odom.x_mm, (long)odom.y_mm,
+        (unsigned long)bd->stats.rx_frames,
+        (unsigned long)bd->stats.total_frames,
+        (unsigned long)bd->stats.speed_frames,
+        (unsigned long)bd->stats.tx_ok,
+        (unsigned long)bd->stats.tx_busy);
+}
+
+static void bench_motor_start(const BenchCmd *cmd, uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+    int16_t speed[AT8236_MOTOR_NUM] = { 0, 0, 0, 0 };
+
+    if ((bd == NULL) || (bench_fresh(now) == 0U))
+    {
+        DBG("[bench] [FAIL] 反馈不新鲜, 拒绝动作\r\n");
+        return;
+    }
+    bench_snapshot(s_bc_base);
+    speed[cmd->channel] = cmd->speed_mmps;
+    if (AT8236_SetSpeedArray(bd, speed) != 0U)
+    {
+        DBG("[bench] [FAIL] 指令忙, 未下发\r\n");
+        return;
+    }
+    s_bc_channel = cmd->channel;
+    s_bc_speed = cmd->speed_mmps;
+    s_bc_deadline_ms = now + cmd->duration_ms;
+    s_bc_state = BENCH_MOTOR;
+    s_bc.busy = 1U;
+    DBG("[bench] M%u %dmm/s for %ums\r\n",
+        (unsigned)(cmd->channel + 1U), (int)cmd->speed_mmps,
+        (unsigned)cmd->duration_ms);
+}
+
+static void bench_dist_start(const BenchCmd *cmd, uint32_t now)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    if ((ch == NULL) || (bench_fresh(now) == 0U))
+    {
+        DBG("[bench] [FAIL] 反馈不新鲜, 拒绝动作\r\n");
+        return;
+    }
+    bench_snapshot(s_bc_base);
+    DC_Motor_Enable(DC_MOTOR_FL, true);
+    if (ChassisMotion_MoveStraight((float)cmd->distance_mm,
+                                   (float)((cmd->speed_mmps < 0) ?
+                                           -cmd->speed_mmps : cmd->speed_mmps),
+                                   BENCH_DIST_TIMEOUT_MS) != 0U)
+    {
+        DBG("[bench] [FAIL] 定距启动失败\r\n");
+        bench_stop();
+        return;
+    }
+    s_bc_target_mm = cmd->distance_mm;
+    s_bc_deadline_ms = now + BENCH_DIST_TIMEOUT_MS;
+    s_bc_state = BENCH_DIST;
+    s_bc.busy = 1U;
+    DBG("[bench] D %ldmm at %ldmm/s\r\n",
+        (long)cmd->distance_mm,
+        (long)((cmd->speed_mmps < 0) ? -cmd->speed_mmps : cmd->speed_mmps));
+}
+
+static void bench_report_delta(const char *tag)
+{
+    int32_t now_count[AT8236_MOTOR_NUM];
+
+    bench_snapshot(now_count);
+    DBG("[bench] %s delta M1=%ld M2=%ld M3=%ld M4=%ld\r\n", tag,
+        (long)(now_count[0] - s_bc_base[0]),
+        (long)(now_count[1] - s_bc_base[1]),
+        (long)(now_count[2] - s_bc_base[2]),
+        (long)(now_count[3] - s_bc_base[3]));
+}
+
+static void bench_dispatch(const BenchCmd *cmd, uint32_t now)
+{
+    switch (cmd->type)
+    {
+        case BC_CMD_NONE:
+            break;
+
+        case BC_CMD_STATUS:
+            bench_print_status(now);
+            break;
+
+        case BC_CMD_ENCODER:
+            s_bc_state = BENCH_ENCODER;
+            s_bc_next_ms = now;
+            s_bc.busy = 0U;
+            DBG("[bench] 编码器观察: 手转轮子看计数, X 退出\r\n");
+            break;
+
+        case BC_CMD_STOP:
+            bench_stop();
+            DBG("[bench] 已停车(零 PWM)\r\n");
+            break;
+
+        case BC_CMD_RESET:
+            bench_stop();
+            s_bc.overflow = 0U;
+            s_bc.stop_req = 0U;
+            DBG("[bench] 已复位到待命\r\n");
+            break;
+
+        case BC_CMD_MOTOR:
+            bench_motor_start(cmd, now);
+            break;
+
+        case BC_CMD_DISTANCE:
+            bench_dist_start(cmd, now);
+            break;
+
+        case BC_CMD_INVALID:
+        default:
+            DBG("[bench] 未知或越界命令; 用法 S E X R M<1-4> [ms] [mmps] D [mm] [mmps]\r\n");
+            break;
+    }
+}
+
+static void Debug_Init(void)
+{
+    AT8236_Object *bd = App_GetBoard();
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    s_bc.len = 0U;
+    s_bc.line_ready = 0U;
+    s_bc.overflow = 0U;
+    s_bc.busy = 0U;
+    s_bc.stop_req = 0U;
+    s_bc_state = BENCH_IDLE;
+    s_bc_next_ms = HAL_GetTick();
+
+    uart1_port.on_rx = bench_uart_rx;
+    uart1_port.on_error = bench_uart_error;
+
+    if (bd == NULL || ch == NULL)
+    {
+        DBG("[bench] [FAIL] chassis/AT8236 未就绪; 只打印, 不动作\r\n");
+        return;
+    }
+    (void)AT8236_Coast(bd);
+    DBG("[bench] LAYER OK. S=status E=encoder X=stop R=reset\r\n");
+    DBG("[bench] M<1-4> [ms] [mmps] 单通道; D [mm] [mmps] 整车定距\r\n");
+    DBG("[bench] 运动期间任何串口输入 = 立即零 PWM; 反馈过期自动拒绝\r\n");
+}
+
+static void Debug_Run(uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+
+    if (bd != NULL) { AT8236_Task(bd, now); }
+
+    /* 急停优先: 输入中止 / 缓冲区溢出 / 反馈过期 */
+    if ((s_bc.stop_req != 0U) || (s_bc.overflow != 0U))
+    {
+        if ((s_bc.busy != 0U) || (s_bc_state != BENCH_IDLE))
+        {
+            bench_stop();
+            bench_report_delta("STOP");
+            DBG("[bench] 被输入中止; 零 PWM 持续\r\n");
+        }
+        if (s_bc_state == BENCH_ENCODER) { s_bc_state = BENCH_IDLE; }
+        s_bc.stop_req = 0U;
+        s_bc.overflow = 0U;
+        s_bc.line_ready = 0U;
+        s_bc.cmd_len = 0U;
+    }
+
+    if (s_bc.line_ready != 0U)
+    {
+        BenchCmd cmd;
+        s_bc.line_ready = 0U;
+        if (BenchCmd_Parse(s_bc.cmd, s_bc.cmd_len, &cmd) != 0U)
+        {
+            bench_dispatch(&cmd, now);
+        }
+        s_bc.cmd_len = 0U;
+    }
+
+    switch (s_bc_state)
+    {
+        case BENCH_MOTOR:
+            if ((int32_t)(now - s_bc_deadline_ms) >= 0)
+            {
+                bench_stop();
+                bench_report_delta("PULSE-END");
+            }
+            break;
+
+        case BENCH_DIST:
+        {
+            ChassisMotionState_e st = ChassisMotion_GetState();
+            if (bench_fresh(now) == 0U)
+            {
+                bench_stop();
+                bench_report_delta("FEEDBACK-LOST");
+                DBG("[bench] [FAIL] 反馈过期, 已停车\r\n");
+            }
+            else if (st == CMOTION_DONE)
+            {
+                bench_stop();
+                bench_report_delta("DONE");
+            }
+            else if ((st == CMOTION_TIMEOUT) || (st == CMOTION_FAULT) ||
+                     ((int32_t)(now - s_bc_deadline_ms) >= 0))
+            {
+                bench_stop();
+                bench_report_delta("ABORT");
+                DBG("[bench] [FAIL] 定距超时或故障\r\n");
+            }
+            break;
+        }
+
+        case BENCH_ENCODER:
+            if ((int32_t)(now - s_bc_next_ms) >= 0)
+            {
+                int32_t counts[AT8236_MOTOR_NUM];
+                s_bc_next_ms = now + BENCH_WATCH_MS;
+                bench_snapshot(counts);
+                DBG("[bench] M1=%ld M2=%ld M3=%ld M4=%ld\r\n",
+                    (long)counts[0], (long)counts[1],
+                    (long)counts[2], (long)counts[3]);
+            }
+            break;
+
+        case BENCH_IDLE:
+        default:
+            break;
+    }
+}
+
+/*==============================================================================
+ * chassis_dist_debug —— 整车定距自检(会真的开动!)
+ *
+ *   流程: 等新鲜 MAll -> 稳定窗 -> ARMED(等串口 'G')
+ *         -> ChassisMotion_MoveStraight(默认 100mm / 50mm/s) -> 零 PWM 停车
+ *   护栏: 无进展 800ms / 总时限 8s / 反馈过期 / 任何其它串口字节立即停车
+ *   停车: Chassis 的 hold 在本层被 app.c 覆盖成 $pwm:0 滑行, 不发 $spd:0
+ *============================================================================*/
+#elif (chassis_dist_debug == 1)
+
+#ifndef CHASSIS_DIST_TARGET_MM
+#define CHASSIS_DIST_TARGET_MM   100.0f
+#endif
+#ifndef CHASSIS_DIST_SPEED_MMPS
+#define CHASSIS_DIST_SPEED_MMPS   50.0f
+#endif
+
+typedef struct
+{
+    AT8236_Object  *board;
+    Chassis_Object *chassis;
+    int32_t base_count[AT8236_MOTOR_NUM];
+    float   start_x;
+    float   start_y;
+    float   start_yaw;
+} DistCtx;
+
+static DistCtx      s_dist;
+static Debug20      s_dist20;
+static SerialGate   s_dist_gate;
+static uint8_t      s_dist_start_req;
+static uint8_t      s_dist_state_seen;
+static uint32_t     s_dist_diag_ms;
+
+static void dist_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
+{
+    (void)port;
+    SerialGate_Push(&s_dist_gate, data, size);
+}
+
+static void dist_uart_error(UART_PortObject *port)
+{
+    (void)port;
+    SerialGate_SetAbort(&s_dist_gate);
+}
+
+static uint8_t dist_feedback(void *ctx, uint32_t now_ms)
+{
+    DistCtx *c = (DistCtx *)ctx;
+    return (uint8_t)(c != NULL && c->board != NULL &&
+                     AT8236_HasFreshTotals(c->board, now_ms, 1500U));
+}
+
+static void dist_counters(void *ctx, int32_t out[D20_ENCODER_COUNT])
+{
+    DistCtx *c = (DistCtx *)ctx;
+    uint32_t primask;
+
+    if (c == NULL || c->board == NULL || out == NULL) { return; }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    for (uint8_t i = 0U; i < D20_ENCODER_COUNT; ++i)
+    {
+        out[i] = c->board->encoder_total[i];
+    }
+    __set_PRIMASK(primask);
+}
+
+static uint8_t dist_estop(void *ctx)
+{
+    (void)ctx;
+    /* 串口中止是唯一的软件急停; PB12 未装配, 不能用它当护栏 */
+    return SerialGate_Aborted(&s_dist_gate);
+}
+
+static uint8_t dist_motion(void *ctx)
+{
+    ChassisMotionState_e state;
+    (void)ctx;
+    state = ChassisMotion_GetState();
+    if (state == CMOTION_RUN)  { return 0U; }
+    if (state == CMOTION_DONE) { return 2U; }
+    return 1U;
+}
+
+static int32_t dist_distance(void *ctx)
+{
+    DistCtx *c = (DistCtx *)ctx;
+    float x, y, yaw;
+    float rad;
+
+    if (c == NULL || c->chassis == NULL) { return 0; }
+    ChassisMotion_GetPose(&x, &y, &yaw);
+    (void)yaw;
+    rad = c->start_yaw * 0.017453292519943295f;
+    return (int32_t)(((x - c->start_x) * cosf(rad)) +
+                     ((y - c->start_y) * sinf(rad)));
+}
+
+static uint8_t dist_start(void *ctx, float mm, float speed, uint32_t timeout)
+{
+    DistCtx *c = (DistCtx *)ctx;
+
+    if (c == NULL || c->chassis == NULL) { return 0U; }
+    ChassisMotion_GetPose(&c->start_x, &c->start_y, &c->start_yaw);
+    DC_Motor_Enable(DC_MOTOR_FL, true);
+    return (uint8_t)(ChassisMotion_MoveStraight(mm, speed, timeout) == 0U);
+}
+
+static void dist_hold(void *ctx)
+{
+    DistCtx *c = (DistCtx *)ctx;
+
+    if (c != NULL && c->chassis != NULL)
+    {
+        /* 停止请求走 Chassis 的 pending 路径, 失败会逐拍重试;
+           本层 hold 已被覆盖成滑行, 所以这里不会发 $spd:0 */
+        ChassisMotion_Hold();
+        (void)Chassis_Hold(c->chassis);
+        DC_Motor_Enable(DC_MOTOR_FL, false);
+    }
+}
+
+static uint8_t dist_start_requested(void *ctx)
+{
+    (void)ctx;
+    if (s_dist_start_req == 0U) { return 0U; }
+    s_dist_start_req = 0U;
+    return 1U;
+}
+
+static void dist_snapshot_base(void)
+{
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    for (uint8_t i = 0U; i < AT8236_MOTOR_NUM; ++i)
+    {
+        s_dist.base_count[i] = (s_dist.board != NULL) ?
+            s_dist.board->encoder_total[i] : 0;
+    }
+    __set_PRIMASK(primask);
+}
+
+static void dist_report(const char *tag)
+{
+    int32_t now_count[AT8236_MOTOR_NUM];
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    for (uint8_t i = 0U; i < AT8236_MOTOR_NUM; ++i)
+    {
+        now_count[i] = (s_dist.board != NULL) ?
+            s_dist.board->encoder_total[i] : 0;
+    }
+    __set_PRIMASK(primask);
+
+    DBG("[dist] %s achieved=%ldmm target=%ldmm\r\n",
+        tag, (long)dist_distance(&s_dist), (long)s_dist20.target_mm);
+    DBG("[dist] count delta M1=%ld M2=%ld M3=%ld M4=%ld\r\n",
+        (long)(now_count[0] - s_dist.base_count[0]),
+        (long)(now_count[1] - s_dist.base_count[1]),
+        (long)(now_count[2] - s_dist.base_count[2]),
+        (long)(now_count[3] - s_dist.base_count[3]));
+}
+
+static const char *dist_fail_name(Debug20_Failure f)
+{
+    switch (f)
+    {
+        case D20_FAIL_FEEDBACK_TIMEOUT: return "feedback-wait-timeout";
+        case D20_FAIL_FEEDBACK_STALE:   return "feedback-stale";
+        case D20_FAIL_NO_PROGRESS:      return "no-forward-progress-800ms";
+        case D20_FAIL_MOTION_TIMEOUT:   return "motion-timeout-or-fault";
+        case D20_FAIL_ESTOP:            return "serial-abort";
+        case D20_FAIL_START:            return "motion-start-failed";
+        case D20_FAIL_HARDWARE_KEY_NOT_CONFIGURED: return "key-not-configured";
+        default:                        return "unknown";
+    }
+}
+
+static void Debug_Init(void)
+{
+    DistCtx *c = &s_dist;
+
+    c->board   = App_GetBoard();
+    c->chassis = (Chassis_Object *)App_GetChassis();
+    c->start_x = 0.0f;
+    c->start_y = 0.0f;
+    c->start_yaw = 0.0f;
+
+    SerialGate_Reset(&s_dist_gate);
+    s_dist_start_req = 0U;
+    s_dist_state_seen = 255U;
+    s_dist_diag_ms = HAL_GetTick();
+    dist_snapshot_base();
+
+    uart1_port.on_rx = dist_uart_rx;
+    uart1_port.on_error = dist_uart_error;
+
+    Debug20_Init(&s_dist20, HAL_GetTick());
+    s_dist20.target_mm = CHASSIS_DIST_TARGET_MM;
+    s_dist20.speed_mmps = CHASSIS_DIST_SPEED_MMPS;
+
+    if (c->board == NULL || c->chassis == NULL)
+    {
+        DBG("[dist] [FAIL] chassis/AT8236 未就绪, HOLD\r\n");
+        SerialGate_SetAbort(&s_dist_gate);
+        return;
+    }
+
+    (void)Chassis_Hold(c->chassis);   /* 本层 hold = $pwm:0 */
+    DBG("[dist] target=%ldmm speed=%ldmm/s; stop = PWM zero (coast)\r\n",
+        (long)s_dist20.target_mm, (long)s_dist20.speed_mmps);
+    DBG("[dist] wait fresh MAll -> ARMED; then send 'GO' (two bytes). other bytes = stop\r\n");
+    DBG("[dist] 'R' re-arms after DONE/ABORTED; token is not authentication\r\n");
+}
+
+static void Debug_Run(uint32_t now)
+{
+    Debug20_IO io = { dist_feedback, dist_counters, dist_estop, dist_motion,
+                      dist_distance, dist_start, dist_hold,
+                      dist_start_requested, &s_dist };
+    uint8_t events;
+    uint8_t terminal = (uint8_t)((s_dist20.state == D20_DONE) ||
+                                 (s_dist20.state == D20_ABORTED));
+
+    events = SerialGate_Poll(&s_dist_gate,
+                             (uint8_t)(s_dist20.state == D20_ARMED),
+                             terminal);
+    if ((events & SG_EVENT_START) != 0U)
+    {
+        s_dist_start_req = 1U;
+        dist_snapshot_base();
+    }
+    if ((events & SG_EVENT_REARM) != 0U)
+    {
+        SerialGate_Reset(&s_dist_gate);
+        Debug20_Init(&s_dist20, now);
+        s_dist20.target_mm = CHASSIS_DIST_TARGET_MM;
+        s_dist20.speed_mmps = CHASSIS_DIST_SPEED_MMPS;
+        s_dist_state_seen = 255U;
+        s_dist_start_req = 0U;
+        dist_snapshot_base();
+        DBG("[dist] re-armed; waiting for fresh MAll again\r\n");
+    }
+
+    Debug20_Tick(&s_dist20, now, &io);
+
+    if ((uint8_t)s_dist20.state != s_dist_state_seen)
+    {
+        s_dist_state_seen = (uint8_t)s_dist20.state;
+        if (s_dist20.state == D20_ARMED)
+        {
+            DBG("[dist] ARMED: send 'GO' to run %ldmm at %ldmm/s\r\n",
+                (long)s_dist20.target_mm, (long)s_dist20.speed_mmps);
+        }
+        else if (s_dist20.state == D20_RUNNING)
+        {
+            DBG("[dist] RUNNING; zero PWM on target/timeout/abort\r\n");
+        }
+        else if (s_dist20.state == D20_DONE)
+        {
+            dist_report("DONE");
+        }
+        else if (s_dist20.state == D20_ABORTED)
+        {
+            DBG("[dist] ABORTED: %s\r\n", dist_fail_name(s_dist20.failure));
+            dist_report("ABORTED");
+            DBG("[dist] zero PWM keeps repeating; cut motor power if it keeps moving\r\n");
+        }
+    }
+
+    if ((s_dist20.state == D20_RUNNING) && ((uint32_t)(now - s_dist_diag_ms) >= 250U))
+    {
+        int32_t counts[AT8236_MOTOR_NUM] = {0, 0, 0, 0};
+        s_dist_diag_ms = now;
+        dist_counters(&s_dist, counts);
+        DBG("[dist] run d=%ldmm M1=%ld M2=%ld M3=%ld M4=%ld cmd=%ld,%ld\r\n",
+            (long)dist_distance(&s_dist),
+            (long)counts[0], (long)counts[1], (long)counts[2], (long)counts[3],
+            (long)Chassis_GetWheelCommand(s_dist.chassis, 0U),
+            (long)Chassis_GetWheelCommand(s_dist.chassis, 2U));
+    }
+}
+
+#elif (single_motor_debug == 1) && (single_motor_safe_probe == 1)
+
+#define SAFE_PROBE_RX_CAPACITY 16U
+#define SAFE_PROBE_RX_MASK     (SAFE_PROBE_RX_CAPACITY - 1U)
+
+static SpeedProbe s_safe_probe;
+static volatile uint8_t s_safe_rx_data[SAFE_PROBE_RX_CAPACITY];
+static volatile uint8_t s_safe_rx_head;
+static volatile uint8_t s_safe_rx_tail;
+static volatile uint8_t s_safe_rx_overflow;
+static volatile uint8_t s_safe_rx_abort;
+static uint8_t s_safe_rearmed;
+static uint8_t s_safe_start_pending;
+static uint8_t s_safe_command_active;
+
+static void safe_probe_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
+{
+    if (port == NULL || data == NULL || size == 0U)
+    {
+        s_safe_rx_abort = 1U;
+        return;
+    }
+
+    for (uint16_t i = 0U; i < size; ++i)
+    {
+        uint8_t head = s_safe_rx_head;
+        uint8_t next = (uint8_t)((head + 1U) & SAFE_PROBE_RX_MASK);
+        if (next == s_safe_rx_tail)
+        {
+            s_safe_rx_overflow = 1U;
+            break;
+        }
+        s_safe_rx_data[head] = data[i];
+        s_safe_rx_head = next;
+    }
+}
+
+static void safe_probe_uart_error(UART_PortObject *port)
+{
+    (void)port;
+    s_safe_rx_abort = 1U;
+}
+
+/* 收到 'G' 就请求启动。行结束符和空白不算命令: 串口助手常会自动追加
+   CR/LF, 之前把它当"其它字节"导致合法的一次启动被立刻中止。
+   重复的 'G' 视为重复请求而忽略, 只有真正的内容字节才触发中止。
+   注意不能拿 rx_count 与本地影子比较来判中止: 中断里 rx_count 先自增、
+   随后才回调 on_rx 入队, 主循环在两步之间看到差异就会误判成意外输入。 */
+static void safe_probe_process_rx(void)
+{
+    if (s_safe_rx_overflow != 0U)
+    {
+        s_safe_rx_abort = 1U;
+    }
+
+    while (s_safe_rx_tail != s_safe_rx_head)
+    {
+        uint8_t tail = s_safe_rx_tail;
+        uint8_t byte = s_safe_rx_data[tail];
+        s_safe_rx_tail = (uint8_t)((tail + 1U) & SAFE_PROBE_RX_MASK);
+
+        if (byte == (uint8_t)'G')
+        {
+            if (s_safe_probe.state == SPEED_PROBE_ARMED &&
+                s_safe_command_active == 0U && s_safe_start_pending == 0U)
+            {
+                s_safe_start_pending = 1U;
+            }
+        }
+        else if (byte == (uint8_t)'R')
+        {
+            /* 重新武装: 只允许在终态, 且必须重新等到静止反馈才会放行 */
+            if (s_safe_probe.state == SPEED_PROBE_TERMINAL)
+            {
+                SpeedProbe_Init(&s_safe_probe, HAL_GetTick());
+                s_safe_rx_abort = 0U;
+                s_safe_rx_overflow = 0U;
+                s_safe_start_pending = 0U;
+                s_safe_command_active = 0U;
+                s_safe_rearmed = 1U;
+            }
+        }
+        else if ((byte == (uint8_t)'\r') || (byte == (uint8_t)'\n') ||
+                 (byte == (uint8_t)' ')  || (byte == 0U))
+        {
+            /* 行结束符/空白: 忽略 */
+        }
+        else
+        {
+            s_safe_rx_abort = 1U;
+        }
+    }
+}
+
+
+static uint8_t safe_probe_sample(void *ctx, uint32_t now_ms, SpeedProbe_Sample *sample)
+{
+    AT8236_Object *board = (AT8236_Object *)ctx;
+    uint32_t primask;
+    (void)now_ms;
+    if (board == NULL || sample == NULL) { return 0U; }
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    sample->sequence = board->stats.total_frames;
+    sample->received_ms = board->last_total_rx_ms;
+    sample->valid = (uint8_t)(board->totals_valid != 0U);
+    for (uint8_t i = 0U; i < SPEED_PROBE_CHANNELS; ++i)
+    {
+        sample->count[i] = board->encoder_total[i];
+    }
+    __set_PRIMASK(primask);
+    return sample->valid;
+}
+
+static uint8_t safe_probe_start_requested(void *ctx)
+{
+    (void)ctx;
+    if (s_safe_start_pending == 0U) { return 0U; }
+    s_safe_start_pending = 0U;
+    return 1U;
+}
+
+static uint8_t safe_probe_abort_requested(void *ctx)
+{
+    (void)ctx;
+    return s_safe_rx_abort;
+}
+
+static uint8_t safe_probe_set_speed(void *ctx, uint8_t channel, int16_t speed_mmps)
+{
+    AT8236_Object *board = (AT8236_Object *)ctx;
+    int16_t speed[SPEED_PROBE_CHANNELS] = { 0, 0, 0, 0 };
+    uint8_t ret;
+    if (board == NULL || channel != SPEED_PROBE_CHANNEL) { return 1U; }
+    speed[channel] = speed_mmps;
+    ret = AT8236_SetSpeedArray(board, speed);
+    if (ret == 0U) { s_safe_command_active = 1U; }
+    return ret;
+}
+
+static uint8_t safe_probe_coast(void *ctx)
+{
+    AT8236_Object *board = (AT8236_Object *)ctx;
+    uint8_t ret;
+    if (board == NULL) { return 1U; }
+    ret = AT8236_Coast(board);
+    if (ret == 0U) { s_safe_command_active = 0U; }
+    return ret;
+}
+
+static const char *safe_probe_failure_name(uint8_t failure)
+{
+    switch (failure)
+    {
+        case SPEED_PROBE_FAIL_ABORT: return "abort";
+        case SPEED_PROBE_FAIL_FEEDBACK: return "feedback";
+        case SPEED_PROBE_FAIL_COMMAND: return "command-busy";
+        case SPEED_PROBE_FAIL_OTHER_CHANNEL: return "other-channel-moved";
+        case SPEED_PROBE_FAIL_WRONG_DIRECTION: return "unexpected-count-sign";
+        case SPEED_PROBE_FAIL_TRAVEL_LIMIT: return "count-limit";
+        default: return "unknown";
+    }
+}
+
+static void Debug_Init(void)
+{
+    AT8236_Object *board = App_GetBoard();
+    uint32_t now = HAL_GetTick();
+
+    SpeedProbe_Init(&s_safe_probe, now);
+    s_safe_rx_head = 0U;
+    s_safe_rx_tail = 0U;
+    s_safe_rx_overflow = 0U;
+    s_safe_rx_abort = 0U;
+    s_safe_rearmed = 0U;
+    s_safe_start_pending = 0U;
+    s_safe_command_active = 0U;
+    uart1_port.on_error = safe_probe_uart_error;
+    uart1_port.on_rx = safe_probe_uart_rx;
+
+    if (board != NULL) { (void)AT8236_Coast(board); }
+    if (board == NULL)
+    {
+        DBG("[spd-probe] FAIL: AT8236 unavailable; no motion\r\n");
+        return;
+    }
+
+    DBG("[spd-probe] one $spd frame: M1=-50mm/s, M2-M4=0; max 120ms\r\n");
+    DBG("[spd-probe] wait for fresh still MAll; send uppercase G (CR/LF after it is ignored)\r\n");
+    DBG("[spd-probe] any other USART1 byte before/during the pulse aborts\r\n");
+    DBG("[spd-probe] stop is repeated $pwm:0; submission is not board acknowledgement\r\n");
+}
+
+static void Debug_Run(uint32_t now)
+{
+    AT8236_Object *board = App_GetBoard();
+    SpeedProbe_IO io = {
+        safe_probe_sample,
+        safe_probe_start_requested,
+        safe_probe_abort_requested,
+        safe_probe_set_speed,
+        safe_probe_coast,
+        board
+    };
+    uint8_t events;
+
+    safe_probe_process_rx();
+    if (board != NULL) { AT8236_Task(board, now); }
+    SpeedProbe_Tick(&s_safe_probe, now, &io);
+    events = SpeedProbe_TakeEvents(&s_safe_probe);
+
+    if (s_safe_rearmed != 0U)
+    {
+        s_safe_rearmed = 0U;
+        DBG("[spd-probe] re-armed; waiting for fresh still MAll again\r\n");
+    }
+    if ((events & SPEED_PROBE_EVENT_ARMED) != 0U)
+    {
+        DBG("[spd-probe] READY: send uppercase G to fire; R re-arms after a stop\r\n");
+    }
+    if ((events & SPEED_PROBE_EVENT_STARTED) != 0U)
+    {
+        DBG("[spd-probe] command submitted; automatic coast in <=120ms\r\n");
+    }
+    if ((events & SPEED_PROBE_EVENT_STOPPED) != 0U)
+    {
+        DBG("[spd-probe] $pwm:0 submitted; waiting for next fresh MAll\r\n");
+    }
+    if ((events & SPEED_PROBE_EVENT_RESULT) != 0U)
+    {
+        const char *result = "no-motion";
+        if (s_safe_probe.result == SPEED_PROBE_RESULT_FORWARD) { result = "forward-count-negative"; }
+        else if (s_safe_probe.result == SPEED_PROBE_RESULT_REVERSE) { result = "reverse-count-positive"; }
+        DBG("[spd-probe] result=%s raw-M1-delta=%ld\r\n",
+            result, (long)s_safe_probe.result_delta);
+    }
+    if ((events & SPEED_PROBE_EVENT_FAILED) != 0U)
+    {
+        DBG("[spd-probe] stopped: %s; coast continues, cut motor power if motion persists\r\n",
+            safe_probe_failure_name(s_safe_probe.failure));
+        if (s_safe_probe.command_started == 0U)
+        {
+            DBG("[spd-probe] no speed command was sent\r\n");
+        }
+        if (board != NULL)
+        {
+            uint32_t total_age_ms = 9999U;
+            if (board->totals_valid != 0U)
+            {
+                /* 帧时间可能比本拍 now 大 1ms(中断后取 tick), 有符号差才不会回绕 */
+                int32_t age_diff = (int32_t)(now - board->last_total_rx_ms);
+                total_age_ms = (age_diff > 0) ? (uint32_t)age_diff : 0U;
+            }
+            DBG("[spd-probe] link rx=%lu MAll=%lu MSpd=%lu ack=%lu tx=%lu busy=%lu parse=%lu\r\n",
+                (unsigned long)board->stats.rx_frames,
+                (unsigned long)board->stats.total_frames,
+                (unsigned long)board->stats.speed_frames,
+                (unsigned long)board->stats.ack_frames,
+                (unsigned long)board->stats.tx_ok,
+                (unsigned long)board->stats.tx_busy,
+                (unsigned long)board->stats.parse_errors);
+            DBG("[spd-probe] USART2 rx=%lu rxerr=%lu tx=%lu txerr=%lu halerr=%lu age=%lu ms\r\n",
+                (unsigned long)board->uart.stats.rx_count,
+                (unsigned long)board->uart.stats.rx_error,
+                (unsigned long)board->uart.stats.tx_count,
+                (unsigned long)board->uart.stats.tx_error,
+                (unsigned long)board->uart.stats.err_count,
+                (unsigned long)total_age_ms);
+        }
+    }
+}
+
 #elif (single_motor_debug == 1)
 
 #if   (motor1_test == 1)
@@ -657,6 +1654,856 @@ static void Debug_Run(uint32_t now)
 /*==============================================================================
  * 第 7 层: chassis_debug —— 直行/转角标定(车会跑!)
  *============================================================================*/
+#elif (chassis_20cm_debug == 1)
+
+typedef struct {
+    AT8236_Object *board;
+    Chassis_Object *chassis;
+    float start_x_mm;
+    float start_y_mm;
+    float start_yaw_deg;
+} Debug20_Context;
+
+static Debug20 s_d20;
+static Debug20_State s_d20_logged;
+static Debug20_Context s_d20_context;
+
+static uint8_t d20_key_is_configured(void)
+{
+#if (APP_START_KEY_FALLBACK == 1)
+    return 0U; /* A serial fallback is not a physical switch. */
+#else
+    uint32_t mode;
+    if ((RCC->APB2ENR & RCC_APB2ENR_IOPBEN) == 0U) { return 0U; }
+    mode = (GPIOB->CRH >> 16) & 0x0FU;
+    /* STM32F1 input pull-up/down is MODE=00,CNF=10; ODR=1 selects pull-up. */
+    return (uint8_t)((mode == 0x08U && (GPIOB->ODR & START_KEY_PIN) != 0U) ? 1U : 0U);
+#endif
+}
+
+static uint8_t d20_feedback(void *ctx, uint32_t now)
+{
+    Debug20_Context *c = (Debug20_Context *)ctx;
+    return (uint8_t)(c != NULL && c->board != NULL &&
+                     AT8236_HasFreshTotals(c->board, now, 300U));
+}
+
+static void d20_feedback_counters(void *ctx, int32_t counters[D20_ENCODER_COUNT])
+{
+    Debug20_Context *c = (Debug20_Context *)ctx;
+    uint32_t primask;
+    if (c == NULL || c->board == NULL || counters == NULL) { return; }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    for (uint8_t i = 0U; i < D20_ENCODER_COUNT; ++i) {
+        counters[i] = c->board->encoder_total[i];
+    }
+    __set_PRIMASK(primask);
+}
+
+static uint8_t d20_estop(void *ctx)
+{
+    (void)ctx;
+    return (uint8_t)(DC_Motor_IsEmergencyStopped() ||
+        HAL_GPIO_ReadPin(START_KEY_PORT, START_KEY_PIN) == START_KEY_ACTIVE_STATE);
+}
+
+static uint8_t d20_motion(void *ctx)
+{
+    ChassisMotionState_e state;
+    (void)ctx;
+    state = ChassisMotion_GetState();
+    if (state == CMOTION_RUN) { return 0U; }   /* Debug20 contract: 0=RUN */
+    if (state == CMOTION_DONE) { return 2U; }  /* Debug20 contract: 2=DONE */
+    return 1U;                                 /* IDLE/TIMEOUT/FAULT are failures here */
+}
+
+static int32_t d20_distance(void *ctx)
+{
+    Debug20_Context *c = (Debug20_Context *)ctx;
+    float x, y, yaw;
+    float rad;
+    if (c == NULL || c->chassis == NULL) { return 0; }
+    ChassisMotion_GetPose(&x, &y, &yaw);
+    rad = c->start_yaw_deg * 0.017453292519943295f;
+    return (int32_t)(((x - c->start_x_mm) * cosf(rad)) +
+                     ((y - c->start_y_mm) * sinf(rad)));
+}
+
+static uint8_t d20_start(void *ctx, float mm, float speed, uint32_t timeout)
+{
+    Debug20_Context *c = (Debug20_Context *)ctx;
+    if (c == NULL || DC_Motor_IsEmergencyStopped() ||
+        HAL_GPIO_ReadPin(START_KEY_PORT, START_KEY_PIN) == START_KEY_ACTIVE_STATE) { return 0U; }
+    ChassisMotion_GetPose(&c->start_x_mm, &c->start_y_mm, &c->start_yaw_deg);
+    DC_Motor_Enable(DC_MOTOR_FL, true);
+    return (uint8_t)(ChassisMotion_MoveStraight(mm, speed, timeout) == 0U);
+}
+
+static void d20_hold(void *ctx)
+{
+    Debug20_Context *c = (Debug20_Context *)ctx;
+    if (c != NULL && c->chassis != NULL) {
+        /* Queue HOLD first, then disable. Both paths preserve the pending stop
+         * and keep Chassis_Task retrying it; a failed test cannot leave motion enabled. */
+        ChassisMotion_Hold();
+        (void)Chassis_Hold(c->chassis);
+        DC_Motor_Enable(DC_MOTOR_FL, false);
+    }
+}
+
+static void Debug_Init(void)
+{
+    Debug20_Init(&s_d20, HAL_GetTick());
+    s_d20_logged=(Debug20_State)255;
+    DBG("[20cm] revision=D20-stop-v2 build=%s %s\r\n", __DATE__, __TIME__);
+    s_d20_context.board = App_GetBoard();
+    s_d20_context.chassis = (Chassis_Object *)App_GetChassis();
+    if (s_d20_context.chassis == NULL || s_d20_context.board == NULL) {
+        d20_hold(&s_d20_context);
+        s_d20.state = D20_ABORTED;
+        s_d20.failure = D20_FAIL_START;
+        DBG("[20cm] [FAIL] chassis/AT8236 init failed; HOLD\r\n");
+        return;
+    }
+    d20_hold(&s_d20_context);
+    /* MCU software timeout only: AT8236_Task must keep running to send a stop.
+     * This does not configure a watchdog in the board; 50ms speed refreshes feed it. */
+    s_d20_context.board->cfg.command_timeout_ms = 300U;
+    if (!d20_key_is_configured()) {
+        s_d20.state = D20_ABORTED;
+        s_d20.failure = D20_FAIL_HARDWARE_KEY_NOT_CONFIGURED;
+        DBG("[20cm] [FAIL] PB12 pull-up input not configured; HOLD; no motion\r\n");
+        return;
+    }
+    DBG("[20cm] HOLD; await fresh MAll feedback (<=300ms), max 5s; USART1 ASCII 115200\r\n");
+}
+
+static const char *d20_fail_name(Debug20_Failure f)
+{
+    switch (f) {
+        case D20_FAIL_FEEDBACK_TIMEOUT: return "feedback-wait-timeout";
+        case D20_FAIL_FEEDBACK_STALE: return "feedback-stale";
+        case D20_FAIL_NO_PROGRESS: return "encoder-or-forward-no-progress-800ms";
+        case D20_FAIL_MOTION_TIMEOUT: return "motion-timeout-or-fault";
+        case D20_FAIL_ESTOP: return "estop";
+        case D20_FAIL_START: return "motion-start-failed";
+        case D20_FAIL_HARDWARE_KEY_NOT_CONFIGURED: return "PB12-not-configured";
+        default: return "unknown";
+    }
+}
+
+static void Debug_Run(uint32_t now)
+{
+    static uint32_t s_diag_ms;
+    Debug20_IO io = { d20_feedback, d20_feedback_counters, d20_estop, d20_motion,
+                      d20_distance, d20_start, d20_hold, NULL, &s_d20_context };
+    if (s_d20_context.board != NULL) {
+        /* Run the driver command watchdog independently of the motion state machine. */
+        AT8236_Task(s_d20_context.board, now);
+    }
+    Debug20_Tick(&s_d20, now, &io);
+    if ((s_d20.state == D20_RUNNING || s_d20.state == D20_DONE ||
+         s_d20.state == D20_ABORTED) && (uint32_t)(now - s_diag_ms) >= 250U) {
+        int32_t c[AT8236_MOTOR_NUM] = {0, 0, 0, 0};
+        Chassis_Odometry_t odom = {0};
+        if (s_d20_context.board != NULL && s_d20_context.chassis != NULL) {
+            d20_feedback_counters(&s_d20_context, c);
+            Chassis_GetOdometry(s_d20_context.chassis, &odom);
+            DBG("[20cm] %s diag fresh=%u MAll=%ld,%ld,%ld,%ld odom=%ld,%ld cmd=%ld,%ld mode=%u tx=%lu busy=%lu wdg=%lu uarterr=%lu\r\n",
+                s_d20.state == D20_RUNNING ? "RUN" : "STOP-REQUESTED",
+                (unsigned)d20_feedback(&s_d20_context, now),
+                (long)c[0], (long)c[1], (long)c[2], (long)c[3],
+                (long)odom.x_mm, (long)odom.y_mm,
+                (long)Chassis_GetWheelCommand(s_d20_context.chassis, 0U),
+                (long)Chassis_GetWheelCommand(s_d20_context.chassis, 2U),
+                (unsigned)Chassis_GetMode(s_d20_context.chassis),
+                (unsigned long)s_d20_context.board->stats.tx_ok,
+                (unsigned long)s_d20_context.board->stats.tx_busy,
+                (unsigned long)s_d20_context.board->stats.timeout_stops,
+                (unsigned long)s_d20_context.board->uart.stats.err_count);
+        }
+        s_diag_ms = now;
+    }
+    if (s_d20.state != s_d20_logged) {
+        s_d20_logged=s_d20.state;
+        switch (s_d20.state) {
+            case D20_STABLE: DBG("[20cm] fresh totals; stability window 500ms\r\n"); break;
+            case D20_COUNTDOWN: DBG("[20cm] countdown 3s; keep clear; press PB12 to abort\r\n"); break;
+            case D20_RUNNING: DBG("[20cm] RUN target=200mm speed=60mm/s timeout=8000ms\r\n"); break;
+            case D20_DONE:
+                DBG("[20cm] [PASS] encoder distance=%ldmm elapsed=%lums; disabled/HOLD\r\n",
+                    (long)d20_distance(&s_d20_context),
+                    (unsigned long)(now - s_d20.started_ms));
+                break;
+            case D20_ABORTED:
+                DBG("[20cm] [FAIL] reason=%s encoder_distance=%ldmm elapsed=%lums; disabled/HOLD; no retry\r\n",
+                    d20_fail_name(s_d20.failure),
+                    (long)d20_distance(&s_d20_context),
+                    (unsigned long)(s_d20.started ? (now - s_d20.started_ms) : 0U));
+                if (s_d20_context.board != NULL) {
+                    DBG("[20cm] STOP diag tx=%lu busy=%lu wdg=%lu uart_err=%lu\r\n",
+                        (unsigned long)s_d20_context.board->stats.tx_ok,
+                        (unsigned long)s_d20_context.board->stats.tx_busy,
+                        (unsigned long)s_d20_context.board->stats.timeout_stops,
+                        (unsigned long)s_d20_context.board->uart.stats.err_count);
+                }
+                break;
+            default: break;
+        }
+    }
+}
+
+/*==============================================================================
+ * 第 6.5 层: encoder_dir_debug —— 逐轮编码器方向标定(不驱动电机)
+ *============================================================================*/
+#elif (encoder_dir_debug == 1)
+
+static EncDir_Monitor s_ed;
+static uint32_t       s_ed_coast_ms;
+static uint8_t        s_ed_coast_ok;
+static uint8_t        s_ed_timeout_logged;
+
+static void ed_read_counts(AT8236_Object *board, int32_t out[ENCDIR_WHEELS])
+{
+    uint32_t primask;
+
+    if ((board == NULL) || (out == NULL)) { return; }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    for (uint8_t i = 0U; i < ENCDIR_WHEELS; ++i)
+    {
+        out[i] = board->encoder_total[i];
+    }
+    __set_PRIMASK(primask);
+}
+
+static const char *ed_wheel_name(uint8_t logical)
+{
+    static const char *const names[ENCDIR_WHEELS] = { "LF", "LR", "RF", "RR" };
+    return (logical < ENCDIR_WHEELS) ? names[logical] : "??";
+}
+
+static const char *ed_verdict_name(EncDir_Verdict_e v)
+{
+    switch (v)
+    {
+        case ENCDIR_WHEEL_PASS:          return "PASS";
+        case ENCDIR_WHEEL_NEEDS_INVERT:  return "NEEDS-INVERT";
+        case ENCDIR_WHEEL_BOTH_DIR:      return "BOTH-DIR(retest)";
+        default:                         return "NOT-MOVED";
+    }
+}
+
+static void ed_print_result(void)
+{
+    uint8_t any_moved = 0U;
+    uint8_t all_pass  = 1U;
+    uint8_t mask      = EncDir_SuggestedMask(&s_ed);
+
+    DBG("[encdir] ---- result (car pushed toward front) ----\r\n");
+    for (uint8_t logical = 0U; logical < ENCDIR_WHEELS; ++logical)
+    {
+        uint8_t ch = s_ed.wheel_map[logical];
+        EncDir_Verdict_e v = EncDir_VerdictFor(&s_ed, logical);
+        const char *raw = (s_ed.raw_dir[ch] > 0) ? "FWD" :
+                          (s_ed.raw_dir[ch] < 0) ? "REV" : "--";
+
+        if (v != ENCDIR_WHEEL_NOT_MOVED) { any_moved = 1U; }
+        if (v != ENCDIR_WHEEL_PASS) { all_pass = 0U; }
+
+        DBG("[encdir] %s/M%u delta=%ld raw=%s -> %s\r\n",
+            ed_wheel_name(logical), (unsigned)(ch + 1U),
+            (long)s_ed.delta[ch], raw, ed_verdict_name(v));
+    }
+    DBG("[encdir] feedback_invert_mask: current=0x%02X suggested=0x%02X\r\n",
+        (unsigned)s_ed.invert_mask, (unsigned)mask);
+
+    if (any_moved == 0U)
+    {
+        DBG("[encdir] no wheel moved; push again or check 5V/GND/A/B wiring\r\n");
+    }
+    else if ((all_pass != 0U) && (mask == s_ed.invert_mask))
+    {
+        DBG("[encdir] [PASS] encoder signs match forward motion\r\n");
+    }
+    else
+    {
+        DBG("[encdir] [FAIL] update CHASSIS_FEEDBACK_INVERT_MASK/app_config.h, then rerun\r\n");
+        DBG("[encdir] if you rolled the car BACKWARD, ignore this result\r\n");
+    }
+}
+
+static void Debug_Init(void)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    AT8236_Object  *bd = App_GetBoard();
+
+    s_ed_coast_ms = 0U;
+    s_ed_coast_ok = 0U;
+    s_ed_timeout_logged = 0U;
+
+    if ((ch == NULL) || (bd == NULL))
+    {
+        DBG("[encdir] [FAIL] chassis/AT8236 not initialized; no measurement\r\n");
+        return;
+    }
+
+    EncDir_Init(&s_ed, HAL_GetTick(), ch->cfg.wheel_map, ch->cfg.feedback_invert_mask);
+
+    DBG("[encdir] no motor output; sending $pwm:0 so wheels turn freely\r\n");
+    DBG("[encdir] push the WHOLE car toward the bucket (front) ~20cm,\r\n");
+    DBG("[encdir] or turn each wheel by hand in the forward direction\r\n");
+    DBG("[encdir] map LF=M%u LR=M%u RF=M%u RR=M%u current_mask=0x%02X\r\n",
+        (unsigned)(ch->cfg.wheel_map[0] + 1U), (unsigned)(ch->cfg.wheel_map[1] + 1U),
+        (unsigned)(ch->cfg.wheel_map[2] + 1U), (unsigned)(ch->cfg.wheel_map[3] + 1U),
+        (unsigned)ch->cfg.feedback_invert_mask);
+}
+
+static void Debug_Run(uint32_t now)
+{
+    static uint32_t s_last_ms;
+    int32_t counts[ENCDIR_WHEELS] = { 0, 0, 0, 0 };
+    AT8236_Object *bd = App_GetBoard();
+
+    if (bd == NULL)
+    {
+        return;
+    }
+
+    /* 只发 $pwm:0: 退出驱动板速度闭环、让轮子能用手转动。
+       本层刻意不跑 Chassis_Task —— 禁用态下它会周期补发 $spd:0 重新抱闸。
+       因此这里必须自己确认零输出已提交, 失败就重试, 不能"发一次就算"。 */
+    if (((uint32_t)(now - s_ed_coast_ms) >= (s_ed_coast_ok ? 2000U : 100U)))
+    {
+        s_ed_coast_ms = now;
+        if (AT8236_Coast(bd) == (uint8_t)AT8236_OK)
+        {
+            if (s_ed_coast_ok == 0U)
+            {
+                s_ed_coast_ok = 1U;
+                DBG("[encdir] $pwm:0 accepted (UART only; board sends no ACK)\r\n");
+            }
+        }
+        else
+        {
+            s_ed_coast_ok = 0U; /* 重新进入快速重试 */
+        }
+    }
+
+    ed_read_counts(bd, counts);
+    if (EncDir_Tick(&s_ed, now, AT8236_HasFreshTotals(bd, now, 300U), counts) != 0U)
+    {
+        s_ed.result_ready = 0U;
+        ed_print_result();
+    }
+
+    if ((s_ed.feedback_timeout != 0U) && (s_ed_timeout_logged == 0U))
+    {
+        s_ed_timeout_logged = 1U;
+        DBG("[encdir] [FAIL] no fresh MAll in 5s; check USART2 + board upload + 5V/GND\r\n");
+    }
+
+    if ((uint32_t)(now - s_last_ms) >= 1000U)
+    {
+        s_last_ms = now;
+        DBG("[encdir] state=%u fresh=%u raw=%ld,%ld,%ld,%ld\r\n",
+            (unsigned)s_ed.state, (unsigned)AT8236_HasFreshTotals(bd, now, 300U),
+            (long)counts[0], (long)counts[1], (long)counts[2], (long)counts[3]);
+    }
+}
+
+/*==============================================================================
+ * 第 6.6 层: wheel_probe_debug —— M1~M4 逐轮转向 + 编码器 A/B 相序(会动!)
+ *============================================================================*/
+#elif (wheel_probe_debug == 1)
+
+static WProbe s_wp;
+static uint32_t s_wp_diag_ms;
+static uint32_t s_wp_rx_base;
+static uint32_t s_wp_query_ms;
+static uint8_t  s_wp_query_state;   /* 0=未发, 1=已发待回复, 2=已判定 */
+static uint8_t  s_wp_warned;
+static int32_t  s_wp_prev[WPROBE_CHANNELS];
+
+/* 没有实体 PB12: USART1 收到任意字节也当中止.
+   rx_count 由 DMA 空闲接收回调累加, 不依赖 on_rx 回调. */
+static uint8_t wp_serial_abort(void)
+{
+    return (uint8_t)(uart1_port.stats.rx_count != s_wp_rx_base);
+}
+
+static uint8_t wp_key_configured(void)
+{
+#if (APP_START_KEY_FALLBACK == 1)
+    return 0U; /* 软件兜底不是物理开关, 不能当急停 */
+#else
+    uint32_t mode;
+    if ((RCC->APB2ENR & RCC_APB2ENR_IOPBEN) == 0U) { return 0U; }
+    mode = (GPIOB->CRH >> 16) & 0x0FU;
+    return (uint8_t)((mode == 0x08U && (GPIOB->ODR & START_KEY_PIN) != 0U) ? 1U : 0U);
+#endif
+}
+
+static uint8_t wp_fresh(void *ctx, uint32_t now)
+{
+    /* 这里只用来判断"驱动板还在不在说话"; 运动判据仍看实际计数变化.
+       驱动板 MAll 周期可能远慢于 300ms, 用太短的窗口会让倒计时反复重置. */
+    return (uint8_t)((ctx != NULL) &&
+                     AT8236_HasFreshTotals((const AT8236_Object *)ctx, now, 1500U));
+}
+
+static void wp_counts(void *ctx, int32_t out[WPROBE_CHANNELS])
+{
+    AT8236_Object *bd = (AT8236_Object *)ctx;
+    uint32_t primask;
+
+    if ((bd == NULL) || (out == NULL)) { return; }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    for (uint8_t i = 0U; i < WPROBE_CHANNELS; ++i) { out[i] = bd->encoder_total[i]; }
+    __set_PRIMASK(primask);
+}
+
+static uint8_t wp_abort_requested(void *ctx)
+{
+    (void)ctx;
+    if ((wp_serial_abort() != 0U) || (wp_key_configured() != 0U &&
+        HAL_GPIO_ReadPin(START_KEY_PORT, START_KEY_PIN) == START_KEY_ACTIVE_STATE))
+    {
+        return 1U;
+    }
+    return 0U;
+}
+
+static uint8_t wp_set_pwm(void *ctx, uint8_t ch, int16_t pwm)
+{
+    int16_t arr[AT8236_MOTOR_NUM] = { 0, 0, 0, 0 };
+
+    if ((ctx == NULL) || (ch >= AT8236_MOTOR_NUM)) { return 1U; }
+    arr[ch] = pwm;
+    return (uint8_t)AT8236_SetPwmArray((AT8236_Object *)ctx, arr);
+}
+
+static uint8_t wp_coast(void *ctx)
+{
+    return (ctx != NULL) ? (uint8_t)AT8236_Coast((AT8236_Object *)ctx) : 1U;
+}
+
+static const char *wp_wheel_name(const Chassis_Object *ch, uint8_t phys)
+{
+    static const char *const names[WPROBE_CHANNELS] = { "LF", "LR", "RF", "RR" };
+
+    if (ch == NULL) { return "?"; }
+    for (uint8_t logical = 0U; logical < WPROBE_CHANNELS; ++logical)
+    {
+        if (ch->cfg.wheel_map[logical] == phys) { return names[logical]; }
+    }
+    return "?";
+}
+
+static const char *wp_verdict_name(uint8_t v)
+{
+    switch (v)
+    {
+        case 1U:   return "OK";
+        case 0U:   return "REVERSED";
+        case 2U:   return "INCONSISTENT";
+        default:   return "NO-DATA";
+    }
+}
+
+static void wp_print_summary(const Chassis_Object *ch)
+{
+    uint8_t all_ok = 1U;
+
+    DBG("[wp] ---- M1..M4 result (open-loop PWM vs MAll) ----\r\n");
+    for (uint8_t phys = 0U; phys < WPROBE_CHANNELS; ++phys)
+    {
+        uint8_t v = WProbe_EncoderMatchesPwm(&s_wp, phys);
+        if (v != 1U) { all_ok = 0U; }
+        DBG("[wp] M%u(%s) +pwm=%d d=%ld / -pwm=%d d=%ld => %s\r\n",
+            (unsigned)(phys + 1U), wp_wheel_name(ch, phys),
+            (int)s_wp.pwm_pos[phys], (long)s_wp.delta_pos[phys],
+            (int)s_wp.pwm_neg[phys], (long)s_wp.delta_neg[phys],
+            wp_verdict_name(v));
+    }
+
+    DBG("[wp] A/B phase is inferred from count sign vs PWM sign.\r\n");
+    if (all_ok != 0U)
+    {
+        DBG("[wp] [PASS] all four phases consistent; rerun EncoderDir for mask\r\n");
+    }
+    else
+    {
+        DBG("[wp] [FAIL] REVERSED = swap that motor's A/B (or M+/M-), then rerun.\r\n");
+        DBG("[wp] feedback_invert_mask only fixes odometry, NOT the board's own PID.\r\n");
+        DBG("[wp] NO-DATA: check 5V/GND, A/B, motor power, and that the wheel is free.\r\n");
+        DBG("[wp] INCONSISTENT: one direction weak/double-counted; retest raised.\r\n");
+    }
+}
+
+static void Debug_Init(void)
+{
+    AT8236_Object  *bd = App_GetBoard();
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    WProbe_Init(&s_wp, HAL_GetTick());
+    s_wp_rx_base = uart1_port.stats.rx_count;
+    s_wp_query_state = 0U;
+    s_wp_warned = 0U;
+    for (uint8_t i = 0U; i < WPROBE_CHANNELS; ++i) { s_wp_prev[i] = 0; }
+
+    DBG("[wp] ===== WHEELS WILL SPIN: JACK THE CAR UP, KEEP CLEAR =====\r\n");
+    DBG("[wp] open-loop $pwm only (no $spd): A/B reversal cannot run away\r\n");
+    DBG("[wp] after fresh MAll: 5s wait, then M1..M4 each + then - direction\r\n");
+    DBG("[wp] small PWM 100..2000, stops on first encoder change, 250ms/step\r\n");
+    DBG("[wp] ABORT: send ANY character on this USART1 link (no PB12 needed)\r\n");
+    DBG("[wp] PB12 pin configured: %s (a real button may still be absent)\r\n",
+        wp_key_configured() ? "yes" : "no");
+    if ((bd == NULL) || (ch == NULL))
+    {
+        DBG("[wp] [FAIL] chassis/AT8236 not initialized; no motion\r\n");
+        return;
+    }
+
+    /* MCU 侧下行物理层快照: CR1 的 TE/RE 必须为 1, PA2/PA3 必须是 AF 推挽(0xB).
+       若这里是 0x4(浮空输入)或 TE=0, 后面的"发送成功"只是空中楼阁. */
+    DBG("[wp] USART2 cr1=%04X g=%u PA2/PA3=%X/%X (want TE=1, B/B)\r\n",
+        (unsigned)USART2->CR1, (unsigned)huart2.gState,
+        (unsigned)((GPIOA->CRL >> 8) & 0xFU), (unsigned)((GPIOA->CRL >> 12) & 0xFU));
+
+    /* 速度/PWM 指令没有 ACK; 用电池查询证明 MCU->驱动板 方向真的通.
+       没有回复 = PA2/板子 RX2/共地 或板子接收有问题, 之前的运动结论作废. */
+    bd->last_response[0] = '\0';
+    if (AT8236_QueryBattery(bd) == (uint8_t)AT8236_OK)
+    {
+        s_wp_query_state = 1U;
+        s_wp_query_ms = HAL_GetTick();
+        DBG("[wp] TX probe: $read_vol sent; waiting reply\r\n");
+    }
+}
+
+static void Debug_Run(uint32_t now)
+{
+    WProbe_IO io = { wp_fresh, wp_counts, wp_abort_requested,
+                     wp_set_pwm, wp_coast, App_GetBoard() };
+    AT8236_Object *bd = App_GetBoard();
+    uint8_t ev;
+
+    if (bd == NULL)
+    {
+        return;
+    }
+
+    /* 下行链路探针: 0=还没发出去, 重试; 1=等回复; 2=已判定 */
+    if (s_wp_query_state == 0U)
+    {
+        if ((uint32_t)(now - s_wp_query_ms) >= 100U)
+        {
+            s_wp_query_ms = now;
+            if (AT8236_QueryBattery(bd) == (uint8_t)AT8236_OK)
+            {
+                s_wp_query_state = 1U;
+                s_wp_query_ms = now;
+                DBG("[wp] TX probe: $read_vol sent; waiting reply\r\n");
+            }
+        }
+    }
+    else if (s_wp_query_state == 1U)
+    {
+        if (bd->last_response[0] != '\0')
+        {
+            s_wp_query_state = 2U;
+            DBG("[wp] TX->board OK, reply=%s\r\n", bd->last_response);
+        }
+        else if ((uint32_t)(now - s_wp_query_ms) >= 1500U)
+        {
+            s_wp_query_state = 2U;
+            DBG("[wp] [FAIL] no reply to $read_vol: MCU->board TX dead\r\n");
+            DBG("[wp] check PA2 (USART2_TX) -> board RX2, GND common, board power\r\n");
+            DBG("[wp] speed/PWM commands have no ACK; tx_ok does NOT prove receipt\r\n");
+        }
+    }
+
+    if ((uint32_t)(now - s_wp_diag_ms) >= 1000U)
+    {
+        int32_t cc[WPROBE_CHANNELS] = { 0, 0, 0, 0 };
+        uint32_t age = (bd->stats.total_frames != 0U) ?
+                       (uint32_t)(now - bd->last_total_rx_ms) : 9999U;
+        wp_counts(bd, cc);
+        s_wp_diag_ms = now;
+        DBG("[wp] diag st=%u fresh=%u c=%ld,%ld,%ld,%ld d=%ld,%ld,%ld,%ld age=%lums rxerr=%lu tx=%lu/%lu\r\n",
+            (unsigned)s_wp.state, (unsigned)wp_fresh(bd, now),
+            (long)cc[0], (long)cc[1], (long)cc[2], (long)cc[3],
+            (long)(cc[0] - s_wp_prev[0]), (long)(cc[1] - s_wp_prev[1]),
+            (long)(cc[2] - s_wp_prev[2]), (long)(cc[3] - s_wp_prev[3]),
+            (unsigned long)age,
+            (unsigned long)bd->uart.stats.err_count,
+            (unsigned long)bd->stats.tx_ok,
+            (unsigned long)bd->stats.tx_busy);
+        for (uint8_t i = 0U; i < WPROBE_CHANNELS; ++i) { s_wp_prev[i] = cc[i]; }
+    }
+
+    WProbe_Tick(&s_wp, now, &io);
+    ev = s_wp.event;
+    s_wp.event = 0U;
+
+    if ((ev & WPROBE_EV_ARMED) != 0U)
+    {
+        DBG("[wp] fresh MAll; starting in 5s\r\n");
+    }
+    if ((ev & WPROBE_EV_MOTION) != 0U)
+    {
+        int16_t pwm = (s_wp.dir > 0) ? s_wp.pwm_pos[s_wp.ch] : s_wp.pwm_neg[s_wp.ch];
+        int32_t d   = (s_wp.dir > 0) ? s_wp.delta_pos[s_wp.ch] : s_wp.delta_neg[s_wp.ch];
+        DBG("[wp] M%u dir=%c pwm=%d d=%ld; coast\r\n",
+            (unsigned)(s_wp.ch + 1U), (s_wp.dir > 0) ? '+' : '-',
+            (int)pwm, (long)d);
+    }
+    if ((ev & WPROBE_EV_SETTLE_TIMEOUT) != 0U)
+    {
+        if (s_wp_warned == 0U)
+        {
+            s_wp_warned = 1U;
+            DBG("[wp] WARN: wheel still moving after $pwm:0; results may be biased\r\n");
+            DBG("[wp] if TX probe also failed, all motion is NOT from our PWM\r\n");
+        }
+    }
+    if ((ev & WPROBE_EV_NO_MOTION) != 0U)
+    {
+        DBG("[wp] M%u dir=%c no encoder change up to pwm=%d; coast\r\n",
+            (unsigned)(s_wp.ch + 1U), (s_wp.dir > 0) ? '+' : '-',
+            (int)((s_wp.dir > 0) ? 2000 : -2000));
+    }
+    if ((ev & WPROBE_EV_FEEDBACK_TIMEOUT) != 0U)
+    {
+        DBG("[wp] [FAIL] no fresh MAll in 5s; no motion; check 5V/GND/USART2\r\n");
+    }
+    if ((ev & WPROBE_EV_ABORTED) != 0U)
+    {
+        DBG("[wp] [ABORT] stopped; wheel might have been moving; coast repeats\r\n");
+    }
+    if ((ev & WPROBE_EV_FINISHED) != 0U)
+    {
+        wp_print_summary((const Chassis_Object *)App_GetChassis());
+    }
+}
+
+/*==============================================================================
+ * speed_dir_debug: STOP-ONLY recovery after failed closed-loop bench test.
+ * No automatic motion or $spd commands. Keep wheels raised; cut motor power
+ * if they move. Repeating PWM zero is software recovery, NOT a hardware estop.
+ *============================================================================*/
+#elif (speed_dir_debug == 1)
+
+static StopGuard s_sd_stop;
+static uint32_t s_sd_rx_seen;
+static uint8_t s_sd_key_seen;
+static uint8_t s_sd_reported;
+static StopGuard_State s_sd_report_state;
+
+#define SD_REPLY_SLOTS 16U /* Hold a complete read_flash text burst plus framed replies. */
+static struct
+{
+    char reply[SD_REPLY_SLOTS][AT8236_FRAME_MAX];
+    volatile uint8_t head;
+    volatile uint8_t tail;
+    volatile uint32_t dropped;
+} s_sd_replies;
+static uint8_t s_sd_query_step;
+static uint8_t s_sd_queries_cancelled;
+static uint32_t s_sd_query_next;
+
+/* Called in RX context for framed replies AND plain text lines. Copy each
+   reply in a DMA burst. Main loop prints outside the IRQ mask. */
+static void sd_response(void *ctx, const char *frame)
+{
+    uint8_t head = s_sd_replies.head;
+    uint8_t next = (uint8_t)((head + 1U) % SD_REPLY_SLOTS);
+    uint16_t i = 0U;
+    (void)ctx;
+    if (next == s_sd_replies.tail)
+    {
+        s_sd_replies.dropped++;
+        return;
+    }
+    while (i < AT8236_FRAME_MAX - 1U && frame[i] != '\0')
+    {
+        s_sd_replies.reply[head][i] = frame[i];
+        i++;
+    }
+    s_sd_replies.reply[head][i] = '\0';
+    s_sd_replies.head = next;
+}
+
+static void sd_print_reply(void)
+{
+    char reply[AT8236_FRAME_MAX];
+    uint8_t have = 0U;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (s_sd_replies.tail != s_sd_replies.head)
+    {
+        uint8_t tail = s_sd_replies.tail;
+        for (uint16_t i = 0U; i < AT8236_FRAME_MAX; ++i)
+        {
+            reply[i] = s_sd_replies.reply[tail][i];
+        }
+        s_sd_replies.tail = (uint8_t)((tail + 1U) % SD_REPLY_SLOTS);
+        have = 1U;
+    }
+    __set_PRIMASK(primask);
+    if (have) { DBG("[board] RX: %s\r\n", reply); }
+}
+
+static uint8_t sd_key_pressed(void)
+{
+#if (APP_START_KEY_FALLBACK == 1)
+    return 0U;
+#else
+    uint32_t mode;
+    if ((RCC->APB2ENR & RCC_APB2ENR_IOPBEN) == 0U) { return 0U; }
+    mode = (GPIOB->CRH >> 16) & 0x0FU;
+    if ((mode != 0x08U) || ((GPIOB->ODR & START_KEY_Pin) == 0U)) { return 0U; }
+    return (uint8_t)((GPIOB->IDR & START_KEY_Pin) == 0U);
+#endif
+}
+
+static uint8_t sd_coast(void *ctx)
+{
+    return AT8236_Coast((AT8236_Object *)ctx);
+}
+
+static void Debug_Init(void)
+{
+    StopGuard_Init(&s_sd_stop);
+    s_sd_rx_seen = uart1_port.stats.rx_count;
+    s_sd_key_seen = 0U;
+    s_sd_reported = 0U;
+    /* Do not run AT8236_Task here: its previous command may select $spd:0. */
+    StopGuard_Tick(&s_sd_stop, HAL_GetTick(), NULL, sd_coast, App_GetBoard());
+    DBG("[stop] STOP-ONLY recovery; NO automatic motion; keep wheels raised\r\n");
+    DBG("[stop] repeat $pwm:0,0,0,0#; UART submission is NOT board ACK\r\n");
+    DBG("[stop] any USART1 byte (X) or PB12 requests coast again, at ALL times\r\n");
+    DBG("[stop] if wheels still turn: CUT MOTOR POWER; do not run $spd/20cm\r\n");
+    s_sd_replies.head = 0U;
+    s_sd_replies.tail = 0U;
+    s_sd_replies.dropped = 0U;
+    s_sd_query_step = 0U;
+    s_sd_queries_cancelled = 0U;
+    s_sd_query_next = HAL_GetTick() + 2000U;
+    AT8236_Object *board = App_GetBoard();
+    if (board != NULL)
+    {
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        board->response_ctx = NULL;
+        board->on_text_line = sd_response;
+        __set_PRIMASK(primask);
+    }
+    DBG("[board] READ-ONLY: read_flash/read_vol after encoders still; no config writes\r\n");
+    DBG("[board] host expected: mtype=%u mline=%u mphase=%u diameter=%lu deadzone=%u\r\n",
+        (unsigned)AT8236_MOTOR_TYPE, (unsigned)AT8236_ENCODER_LINES,
+        (unsigned)AT8236_GEAR_RATIO, (unsigned long)WHEEL_DIAMETER_MM,
+        (unsigned)AT8236_DEADZONE);
+    DBG("[board] these are HOST values, not verified board Flash; X cancels queries\r\n");
+}
+
+static void Debug_Run(uint32_t now)
+{
+    AT8236_Object *board = App_GetBoard();
+    StopGuard_Sample sample = {0};
+    uint32_t rx = uart1_port.stats.rx_count;
+    uint8_t key = sd_key_pressed();
+    uint8_t rx_request = (uint8_t)(rx != s_sd_rx_seen);
+    uint8_t key_request = (uint8_t)(key && !s_sd_key_seen);
+
+    s_sd_rx_seen = rx;
+    s_sd_key_seen = key;
+    if (rx_request || key_request)
+    {
+        StopGuard_Request(&s_sd_stop);
+        s_sd_queries_cancelled = 1U; /* Never let a query delay a new stop. */
+    }
+    if (board != NULL)
+    {
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        for (uint8_t i = 0U; i < STOP_GUARD_CHANNELS; ++i)
+        {
+            sample.count[i] = board->encoder_total[i];
+        }
+        sample.sequence = board->stats.total_frames;
+        sample.received_ms = board->last_total_rx_ms;
+        sample.valid = (uint8_t)(board->totals_valid && sample.sequence != 0U);
+        /* The caller's now was read before this snapshot. RX may have
+           committed a frame on the next millisecond in between, making
+           now - received_ms underflow. Sample time in the SAME critical
+           section, after the frame timestamp, for checks and age logging. */
+        now = HAL_GetTick();
+        __set_PRIMASK(primask);
+    }
+    /* This call never stops retrying, including after a reported STILL. */
+    StopGuard_Tick(&s_sd_stop, now, &sample, sd_coast, board);
+    sd_print_reply();
+    /* Stop submission always has priority. Query at most 3 pairs, 2 seconds
+       apart. UART BUSY only retries this read; no config/reset/start commands. */
+    if (board != NULL && !s_sd_queries_cancelled && s_sd_query_step < 6U &&
+        s_sd_stop.state == STOP_GUARD_STILL && !key &&
+        s_sd_stop.last_tx_ok && (int32_t)(now - s_sd_query_next) >= 0 &&
+        UART_Port_TxBusy(&board->uart) == 0U)
+    {
+        uint8_t flash = (uint8_t)((s_sd_query_step % 2U) == 0U);
+        uint8_t ret = flash ? AT8236_QueryFlash(board) : AT8236_QueryBattery(board);
+        s_sd_query_next = now + ((ret == AT8236_OK) ? 2000U : 20U);
+        if (ret == AT8236_OK)
+        {
+            s_sd_query_step++;
+            DBG("[board] query %u/6 %s submitted (not ACK)\r\n",
+                (unsigned)s_sd_query_step, flash ? "$read_flash#" : "$read_vol#");
+            if (s_sd_query_step == 6U)
+            {
+                DBG("[board] queries submitted; RX lines are raw replies, not validated settings\r\n");
+                DBG("[board] no reply does NOT prove TX dead; firmware/port/framing may differ\r\n");
+            }
+        }
+    }
+    if (rx_request || key_request)
+    {
+        DBG("[stop] [REQUEST] source=%s rx_events=%lu; coast retries active\r\n",
+            rx_request ? "USART1" : "PB12", (unsigned long)rx);
+    }
+    if (!s_sd_reported || s_sd_stop.state != s_sd_report_state ||
+        (uint32_t)(now - s_last_print_ms) >= 1000U)
+    {
+        const char *status = (s_sd_stop.state == STOP_GUARD_STILL) ?
+            "ENCODERS-STILL (verify wheels)" :
+            (s_sd_stop.state == STOP_GUARD_MOVING) ?
+            "MOVING! CUT MOTOR POWER" : "STOP UNCONFIRMED";
+        s_last_print_ms = now;
+        s_sd_reported = 1U;
+        s_sd_report_state = s_sd_stop.state;
+        DBG("[stop] %s; c=%ld,%ld,%ld,%ld\r\n", status,
+            (long)sample.count[0], (long)sample.count[1],
+            (long)sample.count[2], (long)sample.count[3]);
+        DBG("[stop] pwm0 submitted=%lu failed=%lu rx_events=%lu age=%lums\r\n",
+            (unsigned long)s_sd_stop.tx_submitted,
+            (unsigned long)s_sd_stop.tx_failed, (unsigned long)rx,
+            (unsigned long)(sample.valid ? (uint32_t)(now - sample.received_ms) : 9999U));
+        if (board != NULL)
+        {
+            DBG("[board] rx=%lu text=%lu parse_err=%lu overflow=%lu/%lu reply_drop=%lu\r\n",
+                (unsigned long)board->stats.rx_frames,
+                (unsigned long)board->stats.text_lines,
+                (unsigned long)board->stats.parse_errors,
+                (unsigned long)board->stats.overflow,
+                (unsigned long)board->stats.text_overflow,
+                (unsigned long)s_sd_replies.dropped);
+        }
+    }
+}
+
 #elif (chassis_debug == 1)
 
 typedef enum
@@ -1204,6 +3051,9 @@ static void enc_probe_tick(uint32_t now_ms)
 
 void debug_run(void)
 {
+    /* 最先执行: 哪一层把主循环卡住, 这一行都会跟着消失 */
+    debug_alive_tick(HAL_GetTick());
+
 #if defined(BTDBG_PIN_SCAN) && (BTDBG_PIN_SCAN == 1)
     /* 【临时诊断】20 Hz 打印 GPIOA / GPIOB 的整端口输入电平(十六进制)。
      * 用途: 不知道编码器 A/B 到底接在哪两个脚时, 一边慢慢转电机轴,

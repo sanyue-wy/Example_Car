@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "dma.h"
 #include "tim.h"
 #include "usart.h"
 #include "gpio.h"
@@ -27,6 +28,7 @@
 #include "app.h"
 #include "debug.h"
 #include "drv_uart.h"
+#include "fault_dump.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -90,6 +92,7 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_TIM1_Init();
   MX_TIM2_Init();
   MX_TIM3_Init();
@@ -100,6 +103,7 @@ int main(void)
   /* USART1: 文本打印(默认) / 蓝牙可视化占用的同一个串口。
      Driver_UART1_Init 内部用 UART_Port_Init 启动空闲中断接收, 失败会进 Error_Handler。 */
   Driver_UART1_Init();
+  Fault_ReportResetCause();   /* 打印并清除复位原因, 用于区分卡死后是否发生过复位 */
 
 #if (RUN_MODE == RUN_MATCH)
   App_Init();

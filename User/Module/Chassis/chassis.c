@@ -407,7 +407,7 @@ static void Chassis_WrapYaw(float *yaw_rad)
 /* Exported functions ---------------------------------------------------------*/
 
 /**
-  * @brief  本工程默认配置(JCA25-370-103K, 67mm 轮, 150mm 轮距)
+  * @brief  本工程默认配置(JGA25-370-103K, 60mm 轮, 234mm 轮距)
   */
 void Chassis_DefaultConfig(Chassis_Config_t *cfg)
 {
@@ -547,6 +547,11 @@ uint8_t Chassis_Stop(Chassis_Object *chassis)
 
   chassis->target_v_mmps = 0.0f;
   chassis->target_w_dps  = 0.0f;
+  if (chassis->external_control != 0U)
+  {
+    return Chassis_Hold(chassis);
+  }
+  chassis->external_control = 0U;
   chassis->mode = CHASSIS_MODE_STOPPING;
   chassis->target_dirty = 1U;
   return (uint8_t)CHASSIS_OK;
@@ -570,6 +575,7 @@ uint8_t Chassis_Hold(Chassis_Object *chassis)
   chassis->cmd_v_mmps    = 0.0f;
   chassis->cmd_w_dps     = 0.0f;
   chassis->target_dirty  = 0U;
+  chassis->external_control = 0U;
   chassis->mode = CHASSIS_MODE_HOLD;
   chassis->stats.hold_count++;
 
@@ -595,6 +601,7 @@ uint8_t Chassis_Coast(Chassis_Object *chassis)
   chassis->cmd_v_mmps    = 0.0f;
   chassis->cmd_w_dps     = 0.0f;
   chassis->target_dirty  = 0U;
+  chassis->external_control = 0U;
   chassis->mode = CHASSIS_MODE_COAST;
 
   if ((chassis->ops == NULL) || (chassis->ops->coast == NULL))
@@ -648,6 +655,7 @@ void Chassis_Task(Chassis_Object *chassis, uint32_t now_ms)
   }
 
   if ((chassis->mode == CHASSIS_MODE_VELOCITY) &&
+      (chassis->external_control == 0U) &&
       (chassis->cfg.command_timeout_ms > 0U) &&
       ((now_ms - chassis->last_target_ms) > chassis->cfg.command_timeout_ms))
   {
@@ -708,6 +716,13 @@ void Chassis_Task(Chassis_Object *chassis, uint32_t now_ms)
     }
     Chassis_UpdateFeedback(chassis, now_ms);
     return;
+  }
+
+  if ((chassis->external_control != 0U) &&
+      (chassis->mode == CHASSIS_MODE_VELOCITY))
+  {
+    Chassis_UpdateFeedback(chassis, now_ms);
+    return; /* 只停普通输出, 绝不能跳过整个 Task */
   }
 
   switch (chassis->mode)
@@ -786,6 +801,25 @@ void Chassis_SetEnabled(Chassis_Object *chassis, uint8_t enabled)
     /* 置 HOLD + 停车请求; 不在这里发串口(见 P0-1) */
     (void)Chassis_Hold(chassis);
   }
+}
+
+void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled)
+{
+  if ((chassis == NULL) || (chassis->initialized == 0U)) { return; }
+  if (enabled == 0U)
+  {
+    chassis->external_control = 0U;
+    return;
+  }
+  if ((chassis->enabled == 0U) || chassis->hold_pending || chassis->coast_pending)
+  {
+    return;
+  }
+  chassis->external_control = 1U;
+  chassis->mode = CHASSIS_MODE_VELOCITY;
+  chassis->target_v_mmps = chassis->target_w_dps = 0.0f;
+  chassis->cmd_v_mmps = chassis->cmd_w_dps = 0.0f;
+  chassis->target_dirty = 0U;
 }
 
 uint8_t Chassis_IsEnabled(const Chassis_Object *chassis)

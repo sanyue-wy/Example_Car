@@ -61,8 +61,11 @@ extern "C" {
  * 标定方法: chassis_debug 直行 1000mm, 实测走 1050mm -> 60 * 1000/1050 */
 #define WHEEL_DIAMETER_MM        60.0f
 
-/* 编码器线数 / 倍频 / 减速比: 驱动板侧的配置, 主控只用来算 CPR
- * (AT8236 自己完成编码器解析并上报 mm/s 与累计计数) */
+/* 底盘资料基线(2026-12-05 用户确认): JGA25-370-103K, 减速比103, 轮径60mm。
+ * JGA 表中空载60rpm、额定46rpm; 60mm轮对应约188/145mm/s, 非实车测速。
+ * 不使用另一张 CGM25-370 表的100减速比/85rpm/55rpm数据。
+ * 编码器每电机轴圈每路11个信号, 四倍频后输出轴一圈4532计数。
+ * 下列值用于主控换算, 不代表驱动板 Flash 已同步; SpeedDir 不写板内参数。 */
 #define ENCODER_PPR              11
 #define ENCODER_MULT             4       /* TI12 四倍频 */
 #define GEAR_RATIO               103.0f
@@ -84,18 +87,16 @@ extern "C" {
 #include "chassis_map.h"
 
 /* ---- 四轮方向取反位掩码 ----
- * bit0..bit3 对应逻辑轮 0..3(左前/左后/右前/右后), 置 1 表示该轮
- * 指令与反馈一起取反, 使"正值 = 车头(铲斗)方向前进"成立。
- * 本车实测: 驱动板给正速度时四轮都朝车尾转, 整车上电后前进变后退,
- * 因此四位全置 1。若以后重接电机线/换驱动板后方向正常了, 改回 0x00。
- * 注意: 这里必须同时影响指令和编码器反馈, 只改一边会让直行闭环跑反。 */
-/* 【2026-12-02 实机实测】开环(`0x32 mode=3`, 走 $pwm)前进正确; 但底盘闭环
- * (`0x34`, 走 $spd)正速度时四个轮子**反向转** —— 说明驱动板 "$spd 的符号与
- * $pwm 相反". 所以指令侧必须取反(invert_mask=0x0F), 而编码器跟着电机实际转向,
- * 反馈侧不取反(0x00).
- * 两个掩码**完全解耦**(Chassis_FeedbackSign 只看 feedback 掩码). */
-#define CHASSIS_INVERT_MASK           0x0FU   /* 指令侧逐轮换向 ($spd 符号与 $pwm 相反) */
-#define CHASSIS_FEEDBACK_INVERT_MASK  0x00U   /* 编码器反馈逐轮取反 (跟随实际转向) */
+ * bit0..bit3 对应逻辑轮 0..3(左前/左后/右前/右后)。两个掩码
+ * 分别控制指令方向和反馈方向，不能因为一个方向变化就自动修改另一个。
+ *
+ * 【2026-12-05 台架确认】驱动板已读回 mtype=2 / mline=11 / mphase=103 /
+ * wheel_diameter=60。当前接法下四路手转向前均计数减小，向后均增大；
+ * 前三路由CSV核对，第四路由操作员补充确认，因此反馈四位全部取反。
+ * 这取代旧 mtype=1 时向前计数增大的结论；未证明板内速度闭环已恢复。
+ * 指令侧仍保留此前0x0F，不能仅由手转结果推定，需独立有界验证。 */
+#define CHASSIS_INVERT_MASK           0x0FU   /* 暂保留: mtype=2 下指令方向仍待验证 */
+#define CHASSIS_FEEDBACK_INVERT_MASK  0x0FU   /* mtype=2: 前进原始计数减小, 四轮归一化 */
 
 /* ---- 升降丝杆 ---- */
 /* 导程(mm/圈): 实测 电机输出轴(减速箱输出)转一圈 -> 平台上升 10mm。
@@ -117,7 +118,7 @@ extern "C" {
 
 /* 底盘电机: 由 AT8236 驱动板经 USART2 控制, 主控不占 PWM/GPIO */
 #define AT8236_UART_HANDLE       (&huart2)
-#define AT8236_MOTOR_TYPE        AT8236_MOTOR_310   /* 310 电机; 520 需改 */
+#define AT8236_MOTOR_TYPE        AT8236_MOTOR_310   /* 主控候选值: 按板手册A->A/B->B选310; 实际相序未验证, 禁止据此自动写板 */
 #define AT8236_ENCODER_LINES     11U
 #define AT8236_GEAR_RATIO        103U
 #define AT8236_DEADZONE          1600U
