@@ -25,6 +25,9 @@
 #include "debug_chassis_20cm.h"
 #include "debug_serial_gate.h"
 #endif
+#if (bench_debug == 1)
+#include "bench_cmd.h"
+#endif
 #if (speed_dir_debug == 1)
 #include "debug_stop_guard.h"
 #endif
@@ -104,7 +107,7 @@ static void debug_alive_tick(uint32_t now_ms)
 /* 控制节拍实现标记: 某些层需要自己跑 Chassis_Task, 用一个宏统一开关 */
 #if (motor_open_debug == 1) || (motor_pid_debug == 1) || \
     (chassis_debug == 1)    || (chassis_20cm_debug == 1) || \
-    (chassis_dist_debug == 1) || \
+    (chassis_dist_debug == 1) || (bench_debug == 1) || \
     (script_debug == 1)    || \
     (test_4_debug == 1)     || (DEBUG_VISION_ENABLE == 1)
 /* 可视化通道(0x32 轮速 / 0x34 底盘动作)同样要靠 Chassis_Task + ChassisMotion_Tick
@@ -279,6 +282,393 @@ static void Debug_Run(uint32_t now)
  *   电机/接线/方向。编译条件: single_motor_debug==1 且 motor1..4 恰好一个为 1
  *   (debug_config.h 已用 #error 保证)。
  *============================================================================*/
+/*==============================================================================
+ * bench_debug —— 台架统一控制台(串口命令, 会真的开动!)
+ *
+ *   把"单电机转向 / 编码器方向 / 整车定距 / 停车"收敛到同一层,
+ *   解析在 bench_cmd.c(纯逻辑, 有宿主用例), 这里只负责执行与打印。
+ *      S 状态   E 编码器观察   X 立即停车   R 复位
+ *      M<ch> [ms] [mmps]  单通道短脉冲(默认 200ms / 50mm/s)
+ *      D [mm] [mmps]      整车定距(默认 100mm / 50mm/s)
+ *   运动期间收到任何串口字节 = 立即零 PWM 停车; 所有动作都有硬性上限。
+ *============================================================================*/
+#elif (bench_debug == 1)
+
+#define BENCH_LINE_MAX        24U
+#define BENCH_WATCH_MS       250U
+#define BENCH_FEEDBACK_MAX_MS 1500U
+#define BENCH_DIST_TIMEOUT_MS 8000U
+
+typedef enum
+{
+    BENCH_IDLE = 0,
+    BENCH_ENCODER,
+    BENCH_MOTOR,
+    BENCH_DIST
+} BenchState;
+
+static struct
+{
+    volatile char    line[BENCH_LINE_MAX];
+    volatile uint8_t len;
+    volatile uint8_t line_ready;
+    volatile uint8_t overflow;
+    volatile uint8_t busy;       /* 有动作在跑: 收到任何字节就停车 */
+    volatile uint8_t stop_req;
+    char             cmd[BENCH_LINE_MAX];
+    uint8_t          cmd_len;
+} s_bc;
+
+static BenchState s_bc_state;
+static uint32_t   s_bc_next_ms;
+static uint32_t   s_bc_deadline_ms;
+static uint8_t    s_bc_channel;
+static int16_t    s_bc_speed;
+static int32_t    s_bc_base[AT8236_MOTOR_NUM];
+static int32_t    s_bc_target_mm;
+
+static void bench_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
+{
+    (void)port;
+    if ((data == 0) || (size == 0U))
+    {
+        s_bc.stop_req = 1U;
+        return;
+    }
+    /* 运动中任何输入都当作急停, 不再解析内容 */
+    if (s_bc.busy != 0U)
+    {
+        s_bc.stop_req = 1U;
+        return;
+    }
+
+    for (uint16_t i = 0U; i < size; ++i)
+    {
+        char c = (char)data[i];
+        if ((c == '\r') || (c == '\n'))
+        {
+            if ((s_bc.len > 0U) && (s_bc.line_ready == 0U))
+            {
+                uint8_t n = s_bc.len;
+                for (uint8_t k = 0U; k < n; ++k) { s_bc.cmd[k] = s_bc.line[k]; }
+                s_bc.cmd[n] = '\0';
+                s_bc.cmd_len = n;
+                s_bc.line_ready = 1U;
+            }
+            s_bc.len = 0U;
+        }
+        else if (s_bc.len < (BENCH_LINE_MAX - 1U))
+        {
+            s_bc.line[s_bc.len] = c;
+            s_bc.len = (uint8_t)(s_bc.len + 1U);
+        }
+        else
+        {
+            s_bc.overflow = 1U;
+            s_bc.len = 0U;
+        }
+    }
+}
+
+static void bench_uart_error(UART_PortObject *port)
+{
+    (void)port;
+    s_bc.stop_req = 1U;
+}
+
+static void bench_snapshot(int32_t out[AT8236_MOTOR_NUM])
+{
+    AT8236_Object *bd = App_GetBoard();
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    for (uint8_t i = 0U; i < AT8236_MOTOR_NUM; ++i)
+    {
+        out[i] = (bd != NULL) ? bd->encoder_total[i] : 0;
+    }
+    __set_PRIMASK(primask);
+}
+
+static uint8_t bench_fresh(uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+    return (uint8_t)((bd != NULL) &&
+                     AT8236_HasFreshTotals(bd, now, BENCH_FEEDBACK_MAX_MS));
+}
+
+/* 统一停车出口: 先撤底盘动作请求, 再让驱动板滑行(本层 hold 已被覆盖成 $pwm:0) */
+static void bench_stop(void)
+{
+    AT8236_Object *bd = App_GetBoard();
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    if (ch != NULL) { ChassisMotion_Hold(); }
+    if (bd != NULL) { (void)AT8236_Coast(bd); }
+    s_bc.busy = 0U;
+    s_bc_state = BENCH_IDLE;
+}
+
+static void bench_print_status(uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    int32_t counts[AT8236_MOTOR_NUM];
+    uint32_t age_ms = 0U;
+    Chassis_Odometry_t odom = {0};
+
+    if (bd == NULL || ch == NULL)
+    {
+        DBG("[bench] chassis/AT8236 未就绪\r\n");
+        return;
+    }
+    bench_snapshot(counts);
+    if (bd->totals_valid != 0U)
+    {
+        int32_t diff = (int32_t)(now - bd->last_total_rx_ms);
+        age_ms = (diff > 0) ? (uint32_t)diff : 0U;
+    }
+    else
+    {
+        age_ms = 9999U;
+    }
+    Chassis_GetOdometry(ch, &odom);
+    DBG("[bench] fresh=%u age=%lums M1=%ld M2=%ld M3=%ld M4=%ld\r\n",
+        (unsigned)bench_fresh(now), (unsigned long)age_ms,
+        (long)counts[0], (long)counts[1], (long)counts[2], (long)counts[3]);
+    DBG("[bench] odom x=%ld y=%ld rx=%lu MAll=%lu MSpd=%lu tx=%lu busy=%lu\r\n",
+        (long)odom.x_mm, (long)odom.y_mm,
+        (unsigned long)bd->stats.rx_frames,
+        (unsigned long)bd->stats.total_frames,
+        (unsigned long)bd->stats.speed_frames,
+        (unsigned long)bd->stats.tx_ok,
+        (unsigned long)bd->stats.tx_busy);
+}
+
+static void bench_motor_start(const BenchCmd *cmd, uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+    int16_t speed[AT8236_MOTOR_NUM] = { 0, 0, 0, 0 };
+
+    if ((bd == NULL) || (bench_fresh(now) == 0U))
+    {
+        DBG("[bench] [FAIL] 反馈不新鲜, 拒绝动作\r\n");
+        return;
+    }
+    bench_snapshot(s_bc_base);
+    speed[cmd->channel] = cmd->speed_mmps;
+    if (AT8236_SetSpeedArray(bd, speed) != 0U)
+    {
+        DBG("[bench] [FAIL] 指令忙, 未下发\r\n");
+        return;
+    }
+    s_bc_channel = cmd->channel;
+    s_bc_speed = cmd->speed_mmps;
+    s_bc_deadline_ms = now + cmd->duration_ms;
+    s_bc_state = BENCH_MOTOR;
+    s_bc.busy = 1U;
+    DBG("[bench] M%u %dmm/s for %ums\r\n",
+        (unsigned)(cmd->channel + 1U), (int)cmd->speed_mmps,
+        (unsigned)cmd->duration_ms);
+}
+
+static void bench_dist_start(const BenchCmd *cmd, uint32_t now)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    if ((ch == NULL) || (bench_fresh(now) == 0U))
+    {
+        DBG("[bench] [FAIL] 反馈不新鲜, 拒绝动作\r\n");
+        return;
+    }
+    bench_snapshot(s_bc_base);
+    DC_Motor_Enable(DC_MOTOR_FL, true);
+    if (ChassisMotion_MoveStraight((float)cmd->distance_mm,
+                                   (float)((cmd->speed_mmps < 0) ?
+                                           -cmd->speed_mmps : cmd->speed_mmps),
+                                   BENCH_DIST_TIMEOUT_MS) != 0U)
+    {
+        DBG("[bench] [FAIL] 定距启动失败\r\n");
+        bench_stop();
+        return;
+    }
+    s_bc_target_mm = cmd->distance_mm;
+    s_bc_deadline_ms = now + BENCH_DIST_TIMEOUT_MS;
+    s_bc_state = BENCH_DIST;
+    s_bc.busy = 1U;
+    DBG("[bench] D %ldmm at %ldmm/s\r\n",
+        (long)cmd->distance_mm,
+        (long)((cmd->speed_mmps < 0) ? -cmd->speed_mmps : cmd->speed_mmps));
+}
+
+static void bench_report_delta(const char *tag)
+{
+    int32_t now_count[AT8236_MOTOR_NUM];
+
+    bench_snapshot(now_count);
+    DBG("[bench] %s delta M1=%ld M2=%ld M3=%ld M4=%ld\r\n", tag,
+        (long)(now_count[0] - s_bc_base[0]),
+        (long)(now_count[1] - s_bc_base[1]),
+        (long)(now_count[2] - s_bc_base[2]),
+        (long)(now_count[3] - s_bc_base[3]));
+}
+
+static void bench_dispatch(const BenchCmd *cmd, uint32_t now)
+{
+    switch (cmd->type)
+    {
+        case BC_CMD_NONE:
+            break;
+
+        case BC_CMD_STATUS:
+            bench_print_status(now);
+            break;
+
+        case BC_CMD_ENCODER:
+            s_bc_state = BENCH_ENCODER;
+            s_bc_next_ms = now;
+            s_bc.busy = 0U;
+            DBG("[bench] 编码器观察: 手转轮子看计数, X 退出\r\n");
+            break;
+
+        case BC_CMD_STOP:
+            bench_stop();
+            DBG("[bench] 已停车(零 PWM)\r\n");
+            break;
+
+        case BC_CMD_RESET:
+            bench_stop();
+            s_bc.overflow = 0U;
+            s_bc.stop_req = 0U;
+            DBG("[bench] 已复位到待命\r\n");
+            break;
+
+        case BC_CMD_MOTOR:
+            bench_motor_start(cmd, now);
+            break;
+
+        case BC_CMD_DISTANCE:
+            bench_dist_start(cmd, now);
+            break;
+
+        case BC_CMD_INVALID:
+        default:
+            DBG("[bench] 未知或越界命令; 用法 S E X R M<1-4> [ms] [mmps] D [mm] [mmps]\r\n");
+            break;
+    }
+}
+
+static void Debug_Init(void)
+{
+    AT8236_Object *bd = App_GetBoard();
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    s_bc.len = 0U;
+    s_bc.line_ready = 0U;
+    s_bc.overflow = 0U;
+    s_bc.busy = 0U;
+    s_bc.stop_req = 0U;
+    s_bc_state = BENCH_IDLE;
+    s_bc_next_ms = HAL_GetTick();
+
+    uart1_port.on_rx = bench_uart_rx;
+    uart1_port.on_error = bench_uart_error;
+
+    if (bd == NULL || ch == NULL)
+    {
+        DBG("[bench] [FAIL] chassis/AT8236 未就绪; 只打印, 不动作\r\n");
+        return;
+    }
+    (void)AT8236_Coast(bd);
+    DBG("[bench] LAYER OK. S=status E=encoder X=stop R=reset\r\n");
+    DBG("[bench] M<1-4> [ms] [mmps] 单通道; D [mm] [mmps] 整车定距\r\n");
+    DBG("[bench] 运动期间任何串口输入 = 立即零 PWM; 反馈过期自动拒绝\r\n");
+}
+
+static void Debug_Run(uint32_t now)
+{
+    AT8236_Object *bd = App_GetBoard();
+
+    if (bd != NULL) { AT8236_Task(bd, now); }
+
+    /* 急停优先: 输入中止 / 缓冲区溢出 / 反馈过期 */
+    if ((s_bc.stop_req != 0U) || (s_bc.overflow != 0U))
+    {
+        if ((s_bc.busy != 0U) || (s_bc_state != BENCH_IDLE))
+        {
+            bench_stop();
+            bench_report_delta("STOP");
+            DBG("[bench] 被输入中止; 零 PWM 持续\r\n");
+        }
+        if (s_bc_state == BENCH_ENCODER) { s_bc_state = BENCH_IDLE; }
+        s_bc.stop_req = 0U;
+        s_bc.overflow = 0U;
+        s_bc.line_ready = 0U;
+        s_bc.cmd_len = 0U;
+    }
+
+    if (s_bc.line_ready != 0U)
+    {
+        BenchCmd cmd;
+        s_bc.line_ready = 0U;
+        if (BenchCmd_Parse(s_bc.cmd, s_bc.cmd_len, &cmd) != 0U)
+        {
+            bench_dispatch(&cmd, now);
+        }
+        s_bc.cmd_len = 0U;
+    }
+
+    switch (s_bc_state)
+    {
+        case BENCH_MOTOR:
+            if ((int32_t)(now - s_bc_deadline_ms) >= 0)
+            {
+                bench_stop();
+                bench_report_delta("PULSE-END");
+            }
+            break;
+
+        case BENCH_DIST:
+        {
+            ChassisMotionState_e st = ChassisMotion_GetState();
+            if (bench_fresh(now) == 0U)
+            {
+                bench_stop();
+                bench_report_delta("FEEDBACK-LOST");
+                DBG("[bench] [FAIL] 反馈过期, 已停车\r\n");
+            }
+            else if (st == CMOTION_DONE)
+            {
+                bench_stop();
+                bench_report_delta("DONE");
+            }
+            else if ((st == CMOTION_TIMEOUT) || (st == CMOTION_FAULT) ||
+                     ((int32_t)(now - s_bc_deadline_ms) >= 0))
+            {
+                bench_stop();
+                bench_report_delta("ABORT");
+                DBG("[bench] [FAIL] 定距超时或故障\r\n");
+            }
+            break;
+        }
+
+        case BENCH_ENCODER:
+            if ((int32_t)(now - s_bc_next_ms) >= 0)
+            {
+                int32_t counts[AT8236_MOTOR_NUM];
+                s_bc_next_ms = now + BENCH_WATCH_MS;
+                bench_snapshot(counts);
+                DBG("[bench] M1=%ld M2=%ld M3=%ld M4=%ld\r\n",
+                    (long)counts[0], (long)counts[1],
+                    (long)counts[2], (long)counts[3]);
+            }
+            break;
+
+        case BENCH_IDLE:
+        default:
+            break;
+    }
+}
+
 /*==============================================================================
  * chassis_dist_debug —— 整车定距自检(会真的开动!)
  *

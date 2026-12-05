@@ -63,6 +63,9 @@
 #ifndef chassis_dist_debug
 #define chassis_dist_debug  0   /* 整车定距: 串口 G 启动, 默认 100mm/50mm/s, 车会跑! */
 #endif
+#ifndef bench_debug
+#define bench_debug         0   /* 台架统一控制台: S/E/X/R/M/D 串口命令, 会动! */
+#endif
 #ifndef encoder_dir_debug
 #define encoder_dir_debug   0   /* 逐轮编码器方向: 只读, 不驱动电机, 手动推车 */
 #endif
@@ -137,7 +140,7 @@
 #define DEBUG_LAYER_SUM  (uart_debug + encoder_debug + motor_open_debug + \
                           motor_pid_debug + servo_debug + lift_debug + \
                           chassis_debug + chassis_20cm_debug + chassis_dist_debug + \
-                          encoder_dir_debug + \
+                          bench_debug + encoder_dir_debug + \
                           wheel_probe_debug + speed_dir_debug + script_debug + \
                           single_motor_debug + test_4_debug)
 
@@ -176,16 +179,17 @@
 #endif
 
 #if ((chassis_20cm_debug == 1) || (chassis_dist_debug == 1) || \
+     (bench_debug == 1) || \
      (encoder_dir_debug == 1) || (wheel_probe_debug == 1) || \
      (speed_dir_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
 #error "debug_config.h: ASCII debug layers require DEBUG_VISION_ENABLE=0"
 #endif
 
 /* 整车定距会真的开动: 禁止与写板参数/恢复出厂同时编进来 */
-#if (chassis_dist_debug == 1) && \
+#if ((chassis_dist_debug == 1) || (bench_debug == 1)) && \
     ((defined(BTDBG_BOARD_PROVISION) && (BTDBG_BOARD_PROVISION != 0)) || \
      (defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET != 0)))
-#error "chassis distance probe forbids board provisioning and factory reset"
+#error "bench motion layers forbid board provisioning and factory reset"
 #endif
 
 #if (RUN_MODE == RUN_MATCH) && (DEBUG_VISION_ENABLE == 1)

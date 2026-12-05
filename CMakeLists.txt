@@ -64,6 +64,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # ---- APP 层 ----
     ${USER_APP_DIR}/app.c
     ${USER_APP_DIR}/app_script.c
+    ${USER_APP_DIR}/bench_cmd.c
     ${USER_APP_DIR}/app_log.c
     ${USER_APP_DIR}/task_it.c
     ${USER_APP_DIR}/debug.c
@@ -161,6 +162,10 @@ endif()
 # 整车定距: 串口 'G' 启动, 默认 100mm/50mm/s, 会真的开动.
 if(BTDBG_CHASSIS_DIST_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE chassis_dist_debug=1)
+endif()
+# 台架统一控制台: S/E/X/R/M/D 串口命令, 覆盖单电机/编码器/整车定距.
+if(BTDBG_BENCH_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
 endif()
 # One-shot M1 closed-loop probe: physical PB12 arm, -50mm/s for at most 250ms.
 if(BTDBG_SINGLE_MOTOR_SAFE_PROBE)

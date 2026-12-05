@@ -106,6 +106,13 @@ gcc -Wall -Wextra -Werror -std=c11 -I User/APP \
     -o "$OUT_SPEED_PROBE"
 "$OUT_SPEED_PROBE"
 
+# 台架命令解析: 语法、默认值、越界拒绝.
+OUT_BENCH_CMD="$(mktemp -d)/t_bench_cmd"
+gcc -Wall -Wextra -Werror -std=c11 -I User/APP \
+    User/APP/bench_cmd.c tests/host/test_bench_cmd.c \
+    -o "$OUT_BENCH_CMD"
+"$OUT_BENCH_CMD"
+
 # 串口启动/中止门控: 行结束符忽略、非 G/R 字节锁存中止、溢出即中止.
 OUT_SERIAL_GATE="$(mktemp -d)/t_debug_serial_gate"
 gcc -Wall -Wextra -Werror -std=c11 -I User/APP \

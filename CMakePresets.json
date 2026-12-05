@@ -92,6 +92,21 @@
             }
         },
         {
+            "name": "Bench",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Bench",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_BENCH_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
             "name": "ChassisDist",
             "inherits": "Debug",
             "binaryDir": "${sourceDir}/build/ChassisDist",
@@ -150,6 +165,10 @@
         {
             "name": "SpeedDir",
             "configurePreset": "SpeedDir"
+        },
+        {
+            "name": "Bench",
+            "configurePreset": "Bench"
         },
         {
             "name": "ChassisDist",

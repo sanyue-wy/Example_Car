@@ -707,7 +707,7 @@ void App_InitDrivers(void)
         const Chassis_MotorOps_t *motor_ops = Chassis_GetAT8236Ops();
 #if (RUN_MODE == RUN_DEBUG) && \
     ((speed_dir_debug == 1) || (single_motor_safe_probe == 1) || \
-     (chassis_dist_debug == 1))
+     (chassis_dist_debug == 1) || (bench_debug == 1))
         /* Recovery/probe startup must coast rather than initialize the board
            with $spd:0, since the current board's zero-target loop is untrusted. */
         static Chassis_MotorOps_t recovery_ops;
