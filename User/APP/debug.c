@@ -109,7 +109,7 @@ static void debug_alive_tick(uint32_t now_ms)
     (chassis_debug == 1)    || (chassis_20cm_debug == 1) || \
     (chassis_dist_debug == 1) || (bench_debug == 1) || \
     (script_debug == 1)    || \
-    (test_4_debug == 1)     || (car4_seq_debug == 1) || \
+    (test_4_debug == 1)     || \
     (DEBUG_VISION_ENABLE == 1)
 /* 可视化通道(0x32 轮速 / 0x34 底盘动作)同样要靠 Chassis_Task + ChassisMotion_Tick
  * 推进, 否则指令被接受、状态机也建好了, 但轮子不会动. */
@@ -3226,9 +3226,6 @@ static struct
     SeqStep_e step;
     uint32_t  step_ms;     /* 进入当前步骤的时刻 */
     uint32_t  pwm_ms;      /* 上次发 $pwm 的时刻 */
-    uint8_t   pwm_ok;      /* 至少成功发出去过一帧 $pwm */
-    uint8_t   armed;       /* 已从底盘手里接管发送权 */
-    uint8_t   fwd_ok;      /* 前进是否真的达成(只影响结果灯) */
 } s_seq;
 
 /* --- 结果灯(PC13, 低电平点亮) --- */
@@ -3301,27 +3298,17 @@ static void seq_led_tick(uint32_t now)
     }
 }
 
-/* 立即停车: 底盘 hold + 驱动板 $spd:0 + 关使能 */
+/* 停车: 先断 PWM(开环唯一指令), 再发 $spd:0 兜底 */
 static void seq_stop(void)
 {
     AT8236_Object *bd = App_GetBoard();
 
-    ChassisMotion_Stop();
-    DC_Motor_Enable(DC_MOTOR_FL, false);
-    if (bd != NULL)
+    if (bd == NULL) { return; }
+    (void)AT8236_SetPwm(bd, 0, 0, 0, 0);
+    for (uint8_t i = 0U; i < 4U; i++)
     {
-        for (uint8_t i = 0U; i < 4U; i++)
-        {
-            if (AT8236_Stop(bd) == 0U) { break; }
-        }
+        if (AT8236_Stop(bd) == 0U) { break; }
     }
-}
-
-/* 开环接管: 底盘让出发送权(否则底盘每拍发 $spd:0 会把 $pwm 顶掉) */
-static void seq_openloop_begin(void)
-{
-    DC_Motor_Enable(DC_MOTOR_FL, true);
-    Chassis_SetExternalControl((Chassis_Object *)App_GetChassis(), 1U);
 }
 
 /* 发一帧 $pwm, 返回 0 = 已发出 */
@@ -3338,9 +3325,6 @@ static void Debug_Init(void)
     s_seq.step    = SEQ_WAIT_POWER;
     s_seq.step_ms = HAL_GetTick();
     s_seq.pwm_ms  = HAL_GetTick();
-    s_seq.pwm_ok  = 0U;
-    s_seq.armed   = 0U;
-    s_seq.fwd_ok  = 0U;
 
     seq_stop();   /* 上电先 HOLD, 不输出任何轮速 */
 
@@ -3392,53 +3376,27 @@ static void Debug_Run(uint32_t now)
         case SEQ_HOLD:
             if ((now - s_seq.step_ms) >= SEQ_HOLD_MS)
             {
-                DBG("[seq] 开环前进 %ldmm: PWM %d, 跑 %ums\r\n",
+                (void)seq_pwm_send((int16_t)SEQ_PWM);
+                s_seq.pwm_ms = now;
+                DBG("[seq] 开环前进 %ldmm: $pwm:%d x4, 跑 %ums\r\n",
                     (long)SEQ_FWD_MM, (int)SEQ_PWM, (unsigned)SEQ_FWD_MS);
-                s_seq.armed   = 0U;
-                s_seq.pwm_ok  = 0U;
                 s_seq.step    = SEQ_FWD;
                 s_seq.step_ms = now;
             }
             break;
 
         case SEQ_FWD:
-            if (s_seq.armed == 0U)
-            {
-                /* 接管底盘发送权(否则底盘每拍 $spd:0 会把 $pwm 顶掉),
-                   失败(未使能/还在 HOLD)就重试, 最长 2s */
-                Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
-
-                seq_openloop_begin();
-                if ((ch != NULL) && (ch->external_control != 0U))
-                {
-                    s_seq.armed   = 1U;
-                    s_seq.pwm_ok  = 0U;
-                    s_seq.step_ms = now;
-                    s_seq.pwm_ms  = now - SEQ_PWM_PERIOD_MS;  /* 本拍就发 */
-                }
-                else if ((now - s_seq.step_ms) >= 2000U)
-                {
-                    DBG("[seq] 底盘接管失败, 跳过前进\r\n");
-                    s_seq.fwd_ok = 0U;
-                    seq_stop();
-                    s_seq.step    = SEQ_STOP_HOLD;
-                    s_seq.step_ms = now;
-                }
-                break;
-            }
-            /* 指令是保持型但丢帧就停, 20ms 续一次 */
+            /* 保持型指令, 但丢一帧就停 -> 20ms 续一次 */
             if ((now - s_seq.pwm_ms) >= SEQ_PWM_PERIOD_MS)
             {
-                if (seq_pwm_send((int16_t)SEQ_PWM) == 0U) { s_seq.pwm_ok = 1U; }
+                (void)seq_pwm_send((int16_t)SEQ_PWM);
                 s_seq.pwm_ms = now;
             }
             if ((now - s_seq.step_ms) >= SEQ_FWD_MS)
             {
-                (void)seq_pwm_send(0);   /* 先断 PWM */
-                s_seq.fwd_ok = s_seq.pwm_ok;
-                seq_stop();              /* 再 hold + 关使能 */
-                DBG("[seq] 前进结束 ok=%u, 停车等 %ums\r\n",
-                    (unsigned)s_seq.fwd_ok, (unsigned)SEQ_STOP_HOLD_MS);
+                seq_stop();
+                DBG("[seq] 前进结束, 停车等 %ums\r\n",
+                    (unsigned)SEQ_STOP_HOLD_MS);
                 s_seq.step    = SEQ_STOP_HOLD;
                 s_seq.step_ms = now;
             }
@@ -3469,9 +3427,8 @@ static void Debug_Run(uint32_t now)
             if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
             {
                 s_seq.step = SEQ_DONE;
-                seq_led_finish((s_seq.fwd_ok != 0U) ? 0U : 5U);
-                DBG("[seq] [DONE] 序列结束 fwd_ok=%u\r\n",
-                    (unsigned)s_seq.fwd_ok);
+                seq_led_finish(0U);   /* 开环无反馈, 跑完就常亮 */
+                DBG("[seq] [DONE] 序列结束\r\n");
             }
             break;
 
