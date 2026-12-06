@@ -2980,7 +2980,7 @@ static void Debug_Run(uint32_t now)
  *============================================================================*/
 #elif (seq_debug == 1)
 
-#define SEQ_FB_WAIT_MS          5000U
+#define SEQ_FB_WAIT_MS         15000U   /* 驱动板自己也要 boot, 给足 15s */
 #define SEQ_FB_FRESH_MS          500U
 #define SEQ_FB_STABLE_MS         500U
 #define SEQ_BUCKET_STEP_MS       700U   /* 舵机无反馈: 400ms 行程 + 300ms 稳定 */
@@ -3236,6 +3236,9 @@ static void Debug_Run(uint32_t now)
                     }
                     s_seq.step    = SEQ_BUCKET_UP;
                     s_seq.step_ms = now;
+                    break;   /* 【必须 break】否则同一拍里还会跑下面的 5s 超时判定:
+                              * 反馈若在接近 5s 时才稳定, 刚发出铲斗动作就被判
+                              * "等 MAll 反馈超时" 停车, 表现为铲斗抬一下就停. */
                 }
             }
             else
