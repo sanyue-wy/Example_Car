@@ -104,7 +104,10 @@ extern "C" {
  * 手推前进实测：M1 计数增大，M2/M3/M4 减小 ->
  *   逻辑 FL(M4)/RL(M3)/RR(M2) 取反 -> bit0|bit1|bit3 = 0x0B。
  * 两个 mask 解耦：指令侧修方向，反馈侧修里程计符号。 */
-#define CHASSIS_INVERT_MASK           0x04U   /* 仅 FR(M1) 取反 */
+/* 【2026-12-06 复测】运动学解算出的 M1(右前, 通道0) 速度方向仍相反：
+ * 对 M1 再取反一次 -> 指令侧取消 bit2，mask 改为 0x00；
+ * 反馈侧不动，保持 0x0B。 */
+#define CHASSIS_INVERT_MASK           0x00U   /* 四轮均不取反(含 M1) */
 #define CHASSIS_FEEDBACK_INVERT_MASK  0x0BU   /* FL/RL/RR (M4/M3/M2) 取反 */
 
 /* ---- 升降丝杆 ---- */
