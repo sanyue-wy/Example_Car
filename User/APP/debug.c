@@ -2981,11 +2981,6 @@ static void Debug_Run(uint32_t now)
 #define SEQ_BUCKET_SETTLE_MS     500U
 #define SEQ_BUCKET_TMO_MS       2000U
 
-/* 升降: 上电位置即零点(LIFT_ZERO_AT_POWERUP=1), 先上升 10mm */
-#define SEQ_LIFT_UP_MM          10.0f
-#define SEQ_LIFT_TOL_MM          1.0f
-#define SEQ_LIFT_TMO_MS         5000U
-
 /* 铲斗角度: 中位 BUCKET_ANG_ZERO, 本车 0~180°, 数值越大越"向上" */
 #define SEQ_ANG_MID   ((uint16_t)BUCKET_ANG_ZERO)                   /* 中位/归零 */
 #define SEQ_ANG_UP    ((uint16_t)(BUCKET_ANG_ZERO + 30))            /* 向上 30 */
@@ -3003,7 +2998,6 @@ static void Debug_Run(uint32_t now)
 typedef enum
 {
     SEQ_WAIT_FB = 0,   /* 等 MAll 反馈稳定 */
-    SEQ_LIFT_UP,       /* 上升 10mm */
     SEQ_BUCKET_UP,     /* 铲斗向上 30° */
     SEQ_BUCKET_UP_ZERO,/* 铲斗归零 */
     SEQ_HOLD,          /* 归零后等 1s */
@@ -3042,7 +3036,7 @@ static void seq_stop(void)
 static void seq_fail(const char *why)
 {
     if ((s_seq.step == SEQ_FAIL) || (s_seq.step == SEQ_DONE)) { return; }
-    Lift_Stop();   /* 升降也立即停, 不允许失败后继续动作 */
+    Lift_Stop();   /* 本镜像不驱动升降; 失败时顺手清零其输出, 防止残留转动 */
     seq_stop();
     s_seq.step = SEQ_FAIL;
     DBG("[seq] [FAIL] %s | 已停车, 不重试\r\n", why);
@@ -3081,7 +3075,7 @@ static void Debug_Init(void)
     seq_stop();   /* 上电先 HOLD, 不输出任何轮速 */
 
     DBG("\r\n[seq] 自动动作序列镜像\r\n");
-    DBG("[seq] 上升10mm -> 铲斗上30/归零 -> 等1s -> 前进500mm -> 停2s"
+    DBG("[seq] 铲斗上30/归零 -> 等1s -> 前进500mm(到位停) -> 停2s"
         " -> 铲斗下30/归零\r\n");
     DBG("[seq] HOLD; 等 MAll 反馈连续 %ums 新鲜(最多 %ums)后开始\r\n",
         (unsigned)SEQ_FB_STABLE_MS, (unsigned)SEQ_FB_WAIT_MS);
@@ -3113,16 +3107,17 @@ static void Debug_Run(uint32_t now)
                 }
                 else if ((now - s_seq.stable_since_ms) >= SEQ_FB_STABLE_MS)
                 {
-                    DBG("[seq] 反馈稳定, 第一步: 上升 %ldmm\r\n",
-                        (long)SEQ_LIFT_UP_MM);
-                    ret = Lift_SetHeight(SEQ_LIFT_UP_MM);
+                    DBG("[seq] 反馈稳定, 第一步: 铲斗向上 %u deg (本镜像不用升降)\r\n",
+                        (unsigned)SEQ_ANG_UP);
+                    Bucket_Arm();   /* 非 Car4 必须先 Arm 才能 SetAngle */
+                    ret = Bucket_SetAngle(SEQ_ANG_UP);
                     if (ret != 0U)
                     {
-                        DBG("[seq] Lift_SetHeight ret=%u\r\n", (unsigned)ret);
-                        seq_fail("上升10mm启动失败");
+                        DBG("[seq] Bucket_SetAngle ret=%u\r\n", (unsigned)ret);
+                        seq_fail("铲斗向上启动失败");
                         break;
                     }
-                    s_seq.step    = SEQ_LIFT_UP;
+                    s_seq.step    = SEQ_BUCKET_UP;
                     s_seq.step_ms = now;
                 }
             }
@@ -3137,37 +3132,6 @@ static void Debug_Run(uint32_t now)
             }
             break;
         }
-
-        case SEQ_LIFT_UP:
-            if (Lift_GetFault() != 0U)
-            {
-                DBG("[seq] lift fault=0x%02X h=%.1fmm\r\n",
-                    (unsigned)Lift_GetFault(), (double)Lift_GetHeight());
-                seq_fail("升降故障");
-                break;
-            }
-            if (Lift_HasReached(SEQ_LIFT_UP_MM, SEQ_LIFT_TOL_MM))
-            {
-                DBG("[seq] 上升 %ldmm 完成 (h=%.1fmm)\r\n",
-                    (long)SEQ_LIFT_UP_MM, (double)Lift_GetHeight());
-                Bucket_Arm();   /* 非 Car4 必须先 Arm 才能 SetAngle */
-                ret = Bucket_SetAngle(SEQ_ANG_UP);
-                if (ret != 0U)
-                {
-                    DBG("[seq] Bucket_SetAngle ret=%u\r\n", (unsigned)ret);
-                    seq_fail("铲斗向上启动失败");
-                    break;
-                }
-                DBG("[seq] 铲斗 %u -> %u deg (向上 30)\r\n",
-                    (unsigned)SEQ_ANG_MID, (unsigned)SEQ_ANG_UP);
-                s_seq.step    = SEQ_BUCKET_UP;
-                s_seq.step_ms = now;
-            }
-            else if ((now - s_seq.step_ms) >= SEQ_LIFT_TMO_MS)
-            {
-                seq_fail("上升10mm超时");
-            }
-            break;
 
         case SEQ_BUCKET_UP:
             if (Bucket_IsDone() &&
@@ -3296,7 +3260,7 @@ static void Debug_Run(uint32_t now)
                 ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
             {
                 s_seq.step = SEQ_DONE;
-                DBG("[seq] [PASS] 序列完成: 上升10mm -> 铲斗上30/归零 -> 等1s"
+                DBG("[seq] [PASS] 序列完成: 铲斗上30/归零 -> 等1s"
                     " -> 前进500mm -> 停2s -> 铲斗下30/归零, 铲斗保持 %u deg\r\n",
                     (unsigned)Bucket_GetAngle());
             }
