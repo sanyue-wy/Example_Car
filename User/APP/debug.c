@@ -3002,7 +3002,7 @@ static void Debug_Run(uint32_t now)
 #define SEQ_HOLD_MS             1000U   /* 铲斗归零后等 1s 再前进 */
 #define SEQ_STOP_HOLD_MS        2000U   /* 前进到位停车后再等 2s */
 #define SEQ_FWD_MM              500.0f  /* 前进 50cm */
-#define SEQ_SPEED_MMPS          400.0f  /* CHASSIS_V_MAX_MMS 上限 */
+#define SEQ_SPEED_MMPS          100.0f
 #define SEQ_FWD_TMO_MS         12000U   /* 理论 5s, 留足余量 */
 
 /* 铲斗角度: 中位 BUCKET_ANG_ZERO, 本车 0~180°, 数值越大越"向上" */
