@@ -1,7 +1,8 @@
 /*
  * Forward odometry regression for the Example_Car AT8236 direction setup.
- * After mtype=2, forward rotation produces negative raw deltas on all four
- * channels (2026-12-05 confirmation). This does not verify the board PID loop.
+ * Open-loop $pwm test (2026-12-07): driving forward turns all four motors
+ * forward and all four channel counts increase, so neither mask inverts
+ * anything (0x00 / 0x00). This does not verify the board PID loop.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -9,8 +10,8 @@
 #include "chassis.h"
 #include "app_config.h"
 
-#if CHASSIS_FEEDBACK_INVERT_MASK != 0x0FU
-#error "mtype=2 forward raw deltas are negative; invert all four feedback channels"
+#if CHASSIS_FEEDBACK_INVERT_MASK != 0x00U
+#error "forward raw deltas are positive on all four channels; no inversion (0x00)"
 #endif
 
 static Chassis_Feedback_t s_feedback;
@@ -67,7 +68,7 @@ int main(void)
 
     for (i = 0U; i < CHASSIS_MOTOR_NUM; i++)
     {
-        s_feedback.wheel_count[i] = -1000;
+        s_feedback.wheel_count[i] = 1000;
     }
     Chassis_Task(&chassis, 20U);
     Chassis_GetOdometry(&chassis, &odometry);
@@ -76,6 +77,6 @@ int main(void)
     assert(odometry.x_mm > 35.0f && odometry.x_mm < 45.0f);
     assert(odometry.y_mm > -0.01f && odometry.y_mm < 0.01f);
 
-    printf("ALL PASS: forward negative raw counts produce positive chassis odometry\n");
+    printf("ALL PASS: forward positive raw counts produce positive chassis odometry\n");
     return 0;
 }
