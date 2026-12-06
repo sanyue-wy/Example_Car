@@ -78,6 +78,9 @@
 #ifndef test_4_debug
 #define test_4_debug        0  /* 第四次检查 (台架用, 默认关): 置 1 时比赛/Match 构建会 #error */
 #endif
+#ifndef seq_debug
+#define seq_debug           0   /* 自动动作序列镜像: 车会跑, 铲斗会动! */
+#endif
 #ifndef script_debug
 #define script_debug        0   /* 8. 单段动作脚本试跑, 车会跑! */
 #endif
@@ -142,7 +145,7 @@
                           chassis_debug + chassis_20cm_debug + chassis_dist_debug + \
                           bench_debug + encoder_dir_debug + \
                           wheel_probe_debug + speed_dir_debug + script_debug + \
-                          single_motor_debug + test_4_debug)
+                          single_motor_debug + test_4_debug + seq_debug)
 
 #if DEBUG_LAYER_SUM > 1
 #error "debug_config.h: 一次只能打开一个分层检测层"
@@ -181,12 +184,13 @@
 #if ((chassis_20cm_debug == 1) || (chassis_dist_debug == 1) || \
      (bench_debug == 1) || \
      (encoder_dir_debug == 1) || (wheel_probe_debug == 1) || \
-     (speed_dir_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
+     (speed_dir_debug == 1) || (seq_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
 #error "debug_config.h: ASCII debug layers require DEBUG_VISION_ENABLE=0"
 #endif
 
 /* 整车定距会真的开动: 禁止与写板参数/恢复出厂同时编进来 */
-#if ((chassis_dist_debug == 1) || (bench_debug == 1)) && \
+#if ((chassis_dist_debug == 1) || (bench_debug == 1) || \
+     (seq_debug == 1)) && \
     ((defined(BTDBG_BOARD_PROVISION) && (BTDBG_BOARD_PROVISION != 0)) || \
      (defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET != 0)))
 #error "bench motion layers forbid board provisioning and factory reset"
