@@ -151,6 +151,21 @@
             }
         },
         {
+            "name": "Car3ServoZero",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Car3ServoZero",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_SERVO_ZERO_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
             "name": "SingleMotorSafeProbe",
             "inherits": "Debug",
             "binaryDir": "${sourceDir}/build/SingleMotorSafeProbe",
@@ -210,6 +225,10 @@
         {
             "name": "Car3Seq",
             "configurePreset": "Car3Seq"
+        },
+        {
+            "name": "Car3ServoZero",
+            "configurePreset": "Car3ServoZero"
         },
         {
             "name": "SingleMotorSafeProbe",

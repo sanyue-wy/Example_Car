@@ -81,6 +81,9 @@
 #ifndef seq_debug
 #define seq_debug           0   /* 自动动作序列镜像: 车会跑, 铲斗会动! */
 #endif
+#ifndef servo_zero_debug
+#define servo_zero_debug    0  /* 舵机自动调零镜像: 上电输出调零位并保持, 舵机会动! */
+#endif
 #ifndef script_debug
 #define script_debug        0   /* 8. 单段动作脚本试跑, 车会跑! */
 #endif
@@ -145,7 +148,8 @@
                           chassis_debug + chassis_20cm_debug + chassis_dist_debug + \
                           bench_debug + encoder_dir_debug + \
                           wheel_probe_debug + speed_dir_debug + script_debug + \
-                          single_motor_debug + test_4_debug + seq_debug)
+                          single_motor_debug + test_4_debug + seq_debug + \
+                          servo_zero_debug)
 
 #if DEBUG_LAYER_SUM > 1
 #error "debug_config.h: 一次只能打开一个分层检测层"
@@ -184,7 +188,7 @@
 #if ((chassis_20cm_debug == 1) || (chassis_dist_debug == 1) || \
      (bench_debug == 1) || \
      (encoder_dir_debug == 1) || (wheel_probe_debug == 1) || \
-     (speed_dir_debug == 1) || (seq_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
+     (speed_dir_debug == 1) || (servo_zero_debug == 1) || (seq_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
 #error "debug_config.h: ASCII debug layers require DEBUG_VISION_ENABLE=0"
 #endif
 

@@ -172,6 +172,10 @@ endif()
 if(BTDBG_SEQ_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE seq_debug=1)
 endif()
+# 舵机自动调零镜像: 上电输出 BUCKET_ANG_ZERO 调零位并保持(舵机会动!).
+if(BTDBG_SERVO_ZERO_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE servo_zero_debug=1)
+endif()
 # One-shot M1 closed-loop probe: physical PB12 arm, -50mm/s for at most 250ms.
 if(BTDBG_SINGLE_MOTOR_SAFE_PROBE)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE

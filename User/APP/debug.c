@@ -3232,6 +3232,55 @@ static void Debug_Run(uint32_t now)
 }
 
 /*==============================================================================
+ * 舵机调零层: servo_zero_debug —— 上电输出调零位并保持
+ *   直接把铲斗打到 BUCKET_ANG_ZERO 并保持, 便于安装摇臂/确认舵机行程中点。
+ *   全程无串口交互(除了打印), 上电即执行, 不驱动底盘, 不跑序列。
+ *============================================================================*/
+#elif (servo_zero_debug == 1)
+
+#if defined(BUCKET_ANGLE_MAX)
+#define SZ_SPAN_DEG   ((unsigned)BUCKET_ANGLE_MAX)   /* car3: 180° 舵机 */
+#else
+#define SZ_SPAN_DEG   270U                           /* 270° 舵机 */
+#endif
+
+#define SZ_ZERO_ANG   ((uint16_t)BUCKET_ANG_ZERO)
+
+static uint8_t s_sz_reported;
+
+static void Debug_Init(void)
+{
+    uint8_t ret;
+
+    /* 非 Car4: 必须先 Arm, 否则 SetAngle 返回 1 不动 */
+    Bucket_Arm();
+    s_sz_reported = 0U;
+    ret = Bucket_SetAngle(SZ_ZERO_ANG);
+    if (ret == 0U)
+    {
+        DBG("[servo-zero] 调零 %u deg (约 %lu us), 保持不动\r\n",
+            (unsigned)SZ_ZERO_ANG,
+            (unsigned long)(500U + 2000UL * SZ_ZERO_ANG / SZ_SPAN_DEG));
+    }
+    else
+    {
+        DBG("[servo-zero] [FAIL] SetAngle ret=%u\r\n", (unsigned)ret);
+    }
+}
+
+static void Debug_Run(uint32_t now)
+{
+    (void)now;
+
+    if ((s_sz_reported == 0U) && Bucket_IsDone())
+    {
+        s_sz_reported = 1U;
+        DBG("[servo-zero] [PASS] 到位 angle=%u deg, 保持输出\r\n",
+            (unsigned)Bucket_GetAngle());
+    }
+}
+
+/*==============================================================================
  * 未选择任何层
  *============================================================================*/
 #else
