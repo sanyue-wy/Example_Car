@@ -2964,16 +2964,18 @@ static void Debug_Run(uint32_t now)
 /*==============================================================================
  * 自动动作序列镜像: 上电自动执行(车会跑, 铲斗会动!)
  *
- *   1) 前进 550 mm
- *   2) 铲斗向下 30°: 中位 -> 中位-30
- *   3) 再向上 60°  : 中位-30 -> 中位+30
- *   4) 原地左转 90°(逆时针, ChassisMotion_Turn 正角)
- *   5) 前进 1400 mm
+ *   1) 铲斗向上 30°(中位+30) -> 归零(中位)
+ *   2) 等 1s
+ *   3) 前进 500 mm @100mm/s, 到位即停
+ *   4) 停 2s
+ *   5) 铲斗向下 30°(中位-30) -> 归零(中位)
+ *   (本车升降机构不可用, 序列不驱动升降)
  *
  * 安全设计:
- *   - 上电先 HOLD; MAll 反馈连续 500ms 新鲜(最多等 5s)后再等 2s 才动;
+ *   - 上电先 HOLD; MAll 反馈连续 500ms 新鲜(最多等 5s)后才开始;
  *   - 每步都有超时与反馈新鲜度检查, 任一失败立即停车并打印原因, 不重试;
- *   - 运动中 USART1 收到任意字符(如 'X')立即停车;
+ *   - 运动中 USART1 连续收到 "STOP" 立即停车(单个噪声字节不会误触发);
+ *   - 失败/完成都用 PC13 闪码报告, 不接串口也能判断(见 seq_fail 的映射);
  *   - 铲斗全程保持输出: 失败停在当前角度, 不 Disarm(避免掉斗).
  *============================================================================*/
 #elif (seq_debug == 1)
@@ -3018,16 +3020,17 @@ static struct
     uint32_t  step_ms;          /* 进入当前步骤的时刻 */
     uint32_t  wait_start_ms;    /* 等反馈的起点 */
     uint32_t  stable_since_ms;  /* 反馈连续新鲜的起点; 0 = 尚未稳定 */
-    volatile uint8_t stop_req;  /* USART1 收到任意字符 */
+    volatile uint8_t stop_req;  /* USART1 收到 "STOP" */
 } s_seq;
 
 /*==============================================================================
- * 结果闪码(PC13, 低电平点亮): 没有串口也能看出卡在哪一步
- *   常亮      = 序列全部完成
- *   3 闪      = 铲斗步骤超时/失败
- *   5 闪      = 前进(启动失败 / 未达成 / 超时)
- *   6 闪      = 等 MAll 反馈超时(驱动板没回数据)
- *   7 闪      = 其它(含 USART1 手动停车)
+ * 结果闪码(PC13, 低电平点亮): 没有串口也能看出卡在第几步
+ *   常亮   = 序列全部完成
+ *   闪 N 下 = 第 N 步失败:
+ *     1 等 MAll 反馈超时(驱动板没回数据)
+ *     2 铲斗向上       3 铲斗归零(上)    4 等 1s
+ *     5 前进           6 停车等 2s       7 铲斗向下
+ *     8 铲斗归零(下)   9 其它(含 USART1 收到 STOP)
  *   亮 150ms / 灭 250ms, 组间停 1.2s, 一直重复
  *============================================================================*/
 #define SEQ_LED_ON_MS      150U
@@ -3116,15 +3119,15 @@ static void seq_fail(const char *why)
 
         switch (s_seq.step)
         {
-            case SEQ_WAIT_FB:      code = 6U; break;
-            case SEQ_BUCKET_UP:
-            case SEQ_BUCKET_UP_ZERO:
-            case SEQ_BUCKET_DOWN:
-            case SEQ_BUCKET_DOWN_ZERO: code = 3U; break;
-            case SEQ_HOLD:
-            case SEQ_FWD:
-            case SEQ_STOP_HOLD:    code = 5U; break;
-            default:               code = 7U; break;
+            case SEQ_WAIT_FB:          code = 1U; break;
+            case SEQ_BUCKET_UP:        code = 2U; break;
+            case SEQ_BUCKET_UP_ZERO:   code = 3U; break;
+            case SEQ_HOLD:             code = 4U; break;
+            case SEQ_FWD:              code = 5U; break;
+            case SEQ_STOP_HOLD:        code = 6U; break;
+            case SEQ_BUCKET_DOWN:      code = 7U; break;
+            case SEQ_BUCKET_DOWN_ZERO: code = 8U; break;
+            default:                   code = 9U; break;
         }
         seq_led_start(code);
     }
@@ -3139,10 +3142,27 @@ static void seq_fail(const char *why)
 
 static void seq_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
 {
+    /* 【必须连续收到 "STOP" 才停车】以前是"任意字符即停", 台架上 HC-05/USB-TTL
+     * 上电时的噪声字节会误触发, 表现为序列刚起步就停在半路(铲斗不回零、轮子不动). */
+    static const char k_stop[] = "STOP";
+    static uint8_t    k_idx;
+
     (void)port;
-    (void)data;
-    (void)size;
-    s_seq.stop_req = 1U;
+    for (uint16_t i = 0U; i < size; i++)
+    {
+        if (data[i] == (uint8_t)k_stop[k_idx])
+        {
+            if (++k_idx >= 4U)
+            {
+                s_seq.stop_req = 1U;
+                k_idx = 0U;
+            }
+        }
+        else
+        {
+            k_idx = (data[i] == (uint8_t)k_stop[0]) ? 1U : 0U;
+        }
+    }
 }
 
 static uint8_t seq_start_straight(float mm, float speed, uint32_t tmo_ms)
@@ -3174,7 +3194,7 @@ static void Debug_Init(void)
         " -> 铲斗下30/归零\r\n");
     DBG("[seq] HOLD; 等 MAll 反馈连续 %ums 新鲜(最多 %ums)后开始\r\n",
         (unsigned)SEQ_FB_STABLE_MS, (unsigned)SEQ_FB_WAIT_MS);
-    DBG("[seq] 运动中向 USART1 发任意字符立即停车\r\n");
+    DBG("[seq] 运动中向 USART1 发送 \"STOP\" 立即停车\r\n");
 }
 
 static void Debug_Run(uint32_t now)
