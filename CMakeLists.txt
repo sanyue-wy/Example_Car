@@ -167,6 +167,11 @@ endif()
 if(BTDBG_BENCH_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
 endif()
+# 自动动作序列镜像: 前进550mm -> 铲斗下30 -> 上60 -> 左转90 -> 前进1400mm
+# (上电自动执行, 车会跑、铲斗会动!).
+if(BTDBG_SEQ_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE seq_debug=1)
+endif()
 # One-shot M1 closed-loop probe: physical PB12 arm, -50mm/s for at most 250ms.
 if(BTDBG_SINGLE_MOTOR_SAFE_PROBE)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE

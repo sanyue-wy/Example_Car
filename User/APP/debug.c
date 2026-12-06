@@ -109,7 +109,8 @@ static void debug_alive_tick(uint32_t now_ms)
     (chassis_debug == 1)    || (chassis_20cm_debug == 1) || \
     (chassis_dist_debug == 1) || (bench_debug == 1) || \
     (script_debug == 1)    || \
-    (test_4_debug == 1)     || (DEBUG_VISION_ENABLE == 1)
+    (test_4_debug == 1)     || (seq_debug == 1) || \
+    (DEBUG_VISION_ENABLE == 1)
 /* 可视化通道(0x32 轮速 / 0x34 底盘动作)同样要靠 Chassis_Task + ChassisMotion_Tick
  * 推进, 否则指令被接受、状态机也建好了, 但轮子不会动. */
 #define DBG_NEED_CHASSIS_TICK  1
@@ -2952,6 +2953,393 @@ static void Debug_Run(uint32_t now)
             break;
 
         case T4_DONE:
+        default:
+            break;
+    }
+}
+
+/*==============================================================================
+ * 自动动作序列镜像: 上电自动执行(车会跑, 铲斗会动!)
+ *
+ *   1) 前进 550 mm
+ *   2) 铲斗向下 30°: 中位 -> 中位-30
+ *   3) 再向上 60°  : 中位-30 -> 中位+30
+ *   4) 原地左转 90°(逆时针, ChassisMotion_Turn 正角)
+ *   5) 前进 1400 mm
+ *
+ * 安全设计:
+ *   - 上电先 HOLD; MAll 反馈连续 500ms 新鲜(最多等 5s)后再等 2s 才动;
+ *   - 每步都有超时与反馈新鲜度检查, 任一失败立即停车并打印原因, 不重试;
+ *   - 运动中 USART1 收到任意字符(如 'X')立即停车;
+ *   - 铲斗全程保持输出: 失败停在当前角度, 不 Disarm(避免掉斗).
+ *============================================================================*/
+#elif (seq_debug == 1)
+
+#define SEQ_FB_WAIT_MS          5000U
+#define SEQ_FB_FRESH_MS          500U
+#define SEQ_FB_STABLE_MS         500U
+#define SEQ_START_DELAY_MS      2000U
+#define SEQ_BUCKET_SETTLE_MS     500U
+#define SEQ_BUCKET_TMO_MS       2000U
+
+/* 铲斗角度: 中位 BUCKET_ANG_ZERO, 本车 0~270°, 数值越大越"向上" */
+#define SEQ_ANG_MID   ((uint16_t)BUCKET_ANG_ZERO)                   /* 中位 */
+#define SEQ_ANG_DOWN  ((uint16_t)(BUCKET_ANG_ZERO - 30))            /* 向下 30 */
+#define SEQ_ANG_UP    ((uint16_t)(BUCKET_ANG_ZERO + 30))            /* 从下位向上 60 */
+
+#define SEQ_FWD1_MM             550.0f
+#define SEQ_FWD2_MM            1400.0f
+#define SEQ_SPEED_MMPS           60.0f
+#define SEQ_TURN_DEG             90.0f
+#define SEQ_TURN_DPS             45.0f
+
+/* 超时 = 2s 启动余量 + 2 倍理论用时(与 bench 的定距护栏同口径) */
+#define SEQ_FWD1_TMO_MS  (2000U + (2000U * 550U) / 60U)     /* ~20.3s */
+#define SEQ_TURN_TMO_MS  (2000U + (2000U * 90U) / 45U)      /* 6s */
+#define SEQ_FWD2_TMO_MS  (2000U + (2000U * 1400U) / 60U)    /* ~48.7s */
+
+typedef enum
+{
+    SEQ_WAIT_FB = 0,   /* 等 MAll 反馈稳定 */
+    SEQ_DELAY,         /* 起跑倒计时 */
+    SEQ_MID,           /* 铲斗到中位 */
+    SEQ_FWD1,          /* 前进 550mm */
+    SEQ_DOWN,          /* 铲斗向下 30° */
+    SEQ_UP,            /* 铲斗向上 60° */
+    SEQ_TURN,          /* 左转 90° */
+    SEQ_FWD2,          /* 前进 1400mm */
+    SEQ_DONE,          /* 正常完成 */
+    SEQ_FAIL           /* 失败, 已停车 */
+} SeqStep_e;
+
+static struct
+{
+    SeqStep_e step;
+    uint32_t  step_ms;          /* 进入当前步骤的时刻 */
+    uint32_t  wait_start_ms;    /* 等反馈的起点 */
+    uint32_t  stable_since_ms;  /* 反馈连续新鲜的起点; 0 = 尚未稳定 */
+    volatile uint8_t stop_req;  /* USART1 收到任意字符 */
+} s_seq;
+
+static void seq_stop(void)
+{
+    AT8236_Object *bd = App_GetBoard();
+
+    ChassisMotion_Stop();
+    DC_Motor_Enable(DC_MOTOR_FL, false);
+    if (bd != NULL)
+    {
+        for (uint8_t i = 0U; i < 4U; i++)
+        {
+            if (AT8236_Stop(bd) == 0U) { break; }
+        }
+    }
+}
+
+static void seq_fail(const char *why)
+{
+    if ((s_seq.step == SEQ_FAIL) || (s_seq.step == SEQ_DONE)) { return; }
+    seq_stop();
+    s_seq.step = SEQ_FAIL;
+    DBG("[seq] [FAIL] %s | 已停车, 不重试\r\n", why);
+}
+
+static void seq_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
+{
+    (void)port;
+    (void)data;
+    (void)size;
+    s_seq.stop_req = 1U;
+}
+
+static uint8_t seq_start_straight(float mm, float speed, uint32_t tmo_ms)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    AT8236_Object  *bd = App_GetBoard();
+
+    if ((ch == NULL) || (bd == NULL)) { return 1U; }
+    if (AT8236_HasFreshTotals(bd, HAL_GetTick(), SEQ_FB_FRESH_MS) == 0U) { return 2U; }
+    DC_Motor_Enable(DC_MOTOR_FL, true);
+    return ChassisMotion_MoveStraight(mm, speed, tmo_ms);
+}
+
+static uint8_t seq_start_turn(float deg, float dps, uint32_t tmo_ms)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    AT8236_Object  *bd = App_GetBoard();
+
+    if ((ch == NULL) || (bd == NULL)) { return 1U; }
+    if (AT8236_HasFreshTotals(bd, HAL_GetTick(), SEQ_FB_FRESH_MS) == 0U) { return 2U; }
+    DC_Motor_Enable(DC_MOTOR_FL, true);
+    return ChassisMotion_Turn(deg, dps, tmo_ms);
+}
+
+static void Debug_Init(void)
+{
+    s_seq.step            = SEQ_WAIT_FB;
+    s_seq.step_ms         = HAL_GetTick();
+    s_seq.wait_start_ms   = s_seq.step_ms;
+    s_seq.stable_since_ms = 0U;
+    s_seq.stop_req        = 0U;
+
+    /* 运动途中任意串口输入 = 停车; 本镜像不需要命令. */
+    uart1_port.on_rx = seq_uart_rx;
+
+    seq_stop();   /* 上电先 HOLD, 不输出任何轮速 */
+
+    DBG("\r\n[seq] 自动动作序列镜像\r\n");
+    DBG("[seq] 前进550mm -> 铲斗下30 -> 上60 -> 左转90 -> 前进1400mm\r\n");
+    DBG("[seq] HOLD; 等 MAll 反馈连续 %ums 新鲜(最多 %ums), 再等 %ums 起跑\r\n",
+        (unsigned)SEQ_FB_STABLE_MS, (unsigned)SEQ_FB_WAIT_MS,
+        (unsigned)SEQ_START_DELAY_MS);
+    DBG("[seq] 运动中向 USART1 发任意字符立即停车\r\n");
+}
+
+static void Debug_Run(uint32_t now)
+{
+    AT8236_Object *bd;
+    uint8_t        ret;
+
+    if (s_seq.stop_req != 0U)
+    {
+        seq_fail("USART1 收到停止字符");
+        return;
+    }
+
+    switch (s_seq.step)
+    {
+        case SEQ_WAIT_FB:
+        {
+            bd = App_GetBoard();
+            if ((bd != NULL) &&
+                (AT8236_HasFreshTotals(bd, now, SEQ_FB_FRESH_MS) != 0U))
+            {
+                if (s_seq.stable_since_ms == 0U)
+                {
+                    s_seq.stable_since_ms = now + 1U;   /* +1 避免 0 当哨兵 */
+                }
+                else if ((now - s_seq.stable_since_ms) >= SEQ_FB_STABLE_MS)
+                {
+                    DBG("[seq] 反馈稳定, %ums 后起跑(铲斗先到中位)\r\n",
+                        (unsigned)SEQ_START_DELAY_MS);
+                    s_seq.step    = SEQ_DELAY;
+                    s_seq.step_ms = now;
+                }
+            }
+            else
+            {
+                s_seq.stable_since_ms = 0U;
+            }
+
+            if ((now - s_seq.wait_start_ms) >= SEQ_FB_WAIT_MS)
+            {
+                seq_fail("等 MAll 反馈超时(查 USART2/驱动板供电)");
+            }
+            break;
+        }
+
+        case SEQ_DELAY:
+            if ((now - s_seq.step_ms) >= SEQ_START_DELAY_MS)
+            {
+                Bucket_Arm();   /* 非 Car4 必须先 Arm 才能 SetAngle */
+                ret = Bucket_SetAngle(SEQ_ANG_MID);
+                if (ret != 0U)
+                {
+                    DBG("[seq] Bucket_SetAngle ret=%u\r\n", (unsigned)ret);
+                    seq_fail("铲斗到中位失败");
+                    break;
+                }
+                DBG("[seq] 铲斗中位 %u deg\r\n", (unsigned)SEQ_ANG_MID);
+                s_seq.step    = SEQ_MID;
+                s_seq.step_ms = now;
+            }
+            break;
+
+        case SEQ_MID:
+            if (Bucket_IsDone() &&
+                ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
+            {
+                ret = seq_start_straight(SEQ_FWD1_MM, SEQ_SPEED_MMPS,
+                                         SEQ_FWD1_TMO_MS);
+                if (ret != 0U)
+                {
+                    DBG("[seq] MoveStraight ret=%u\r\n", (unsigned)ret);
+                    seq_fail("前进550mm启动失败");
+                    break;
+                }
+                DBG("[seq] 前进 %ldmm @ %ldmm/s\r\n",
+                    (long)SEQ_FWD1_MM, (long)SEQ_SPEED_MMPS);
+                s_seq.step    = SEQ_FWD1;
+                s_seq.step_ms = now;
+            }
+            else if ((now - s_seq.step_ms) >= SEQ_BUCKET_TMO_MS)
+            {
+                seq_fail("铲斗到中位超时");
+            }
+            break;
+
+        case SEQ_FWD1:
+            if (AT8236_HasFreshTotals(App_GetBoard(), now, SEQ_FB_FRESH_MS) == 0U)
+            {
+                seq_fail("前进550mm途中反馈过期");
+                break;
+            }
+            if (ChassisMotion_IsDone())
+            {
+                ChassisMotionReport_t rep;
+
+                ChassisMotion_GetReport(&rep);
+                if (ChassisMotion_Succeeded() == false)
+                {
+                    DBG("[seq] 550mm 未达成: state=%d target=%ld achieved=%ld"
+                        " err=%ld t=%lums\r\n",
+                        (int)rep.state, (long)rep.target, (long)rep.achieved,
+                        (long)rep.error, (unsigned long)rep.elapsed_ms);
+                    seq_fail("前进550mm未达成");
+                    break;
+                }
+                DBG("[seq] 前进550mm 完成 (%lums)\r\n",
+                    (unsigned long)rep.elapsed_ms);
+
+                ret = Bucket_SetAngle(SEQ_ANG_DOWN);
+                if (ret != 0U)
+                {
+                    seq_fail("铲斗向下失败");
+                    break;
+                }
+                DBG("[seq] 铲斗 %u -> %u deg (向下 30)\r\n",
+                    (unsigned)SEQ_ANG_MID, (unsigned)SEQ_ANG_DOWN);
+                s_seq.step    = SEQ_DOWN;
+                s_seq.step_ms = now;
+            }
+            else if ((now - s_seq.step_ms) >= SEQ_FWD1_TMO_MS)
+            {
+                seq_fail("前进550mm超时");
+            }
+            break;
+
+        case SEQ_DOWN:
+            if (Bucket_IsDone() &&
+                ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
+            {
+                ret = Bucket_SetAngle(SEQ_ANG_UP);
+                if (ret != 0U)
+                {
+                    seq_fail("铲斗向上失败");
+                    break;
+                }
+                DBG("[seq] 铲斗 %u -> %u deg (向上 60)\r\n",
+                    (unsigned)SEQ_ANG_DOWN, (unsigned)SEQ_ANG_UP);
+                s_seq.step    = SEQ_UP;
+                s_seq.step_ms = now;
+            }
+            else if ((now - s_seq.step_ms) >= SEQ_BUCKET_TMO_MS)
+            {
+                seq_fail("铲斗向下超时");
+            }
+            break;
+
+        case SEQ_UP:
+            if (Bucket_IsDone() &&
+                ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
+            {
+                ret = seq_start_turn(SEQ_TURN_DEG, SEQ_TURN_DPS,
+                                     SEQ_TURN_TMO_MS);
+                if (ret != 0U)
+                {
+                    DBG("[seq] Turn ret=%u\r\n", (unsigned)ret);
+                    seq_fail("左转90°启动失败");
+                    break;
+                }
+                DBG("[seq] 左转 %lddeg @ %lddeg/s\r\n",
+                    (long)SEQ_TURN_DEG, (long)SEQ_TURN_DPS);
+                s_seq.step    = SEQ_TURN;
+                s_seq.step_ms = now;
+            }
+            else if ((now - s_seq.step_ms) >= SEQ_BUCKET_TMO_MS)
+            {
+                seq_fail("铲斗向上超时");
+            }
+            break;
+
+        case SEQ_TURN:
+            if (AT8236_HasFreshTotals(App_GetBoard(), now, SEQ_FB_FRESH_MS) == 0U)
+            {
+                seq_fail("左转90°途中反馈过期");
+                break;
+            }
+            if (ChassisMotion_IsDone())
+            {
+                ChassisMotionReport_t rep;
+
+                ChassisMotion_GetReport(&rep);
+                if (ChassisMotion_Succeeded() == false)
+                {
+                    DBG("[seq] 左转 未达成: state=%d target=%ld achieved=%ld"
+                        " err=%ld t=%lums\r\n",
+                        (int)rep.state, (long)rep.target, (long)rep.achieved,
+                        (long)rep.error, (unsigned long)rep.elapsed_ms);
+                    seq_fail("左转90°未达成");
+                    break;
+                }
+                DBG("[seq] 左转90° 完成 (%lums)\r\n",
+                    (unsigned long)rep.elapsed_ms);
+
+                ret = seq_start_straight(SEQ_FWD2_MM, SEQ_SPEED_MMPS,
+                                         SEQ_FWD2_TMO_MS);
+                if (ret != 0U)
+                {
+                    DBG("[seq] MoveStraight ret=%u\r\n", (unsigned)ret);
+                    seq_fail("前进1400mm启动失败");
+                    break;
+                }
+                DBG("[seq] 前进 %ldmm @ %ldmm/s\r\n",
+                    (long)SEQ_FWD2_MM, (long)SEQ_SPEED_MMPS);
+                s_seq.step    = SEQ_FWD2;
+                s_seq.step_ms = now;
+            }
+            else if ((now - s_seq.step_ms) >= SEQ_TURN_TMO_MS)
+            {
+                seq_fail("左转90°超时");
+            }
+            break;
+
+        case SEQ_FWD2:
+            if (AT8236_HasFreshTotals(App_GetBoard(), now, SEQ_FB_FRESH_MS) == 0U)
+            {
+                seq_fail("前进1400mm途中反馈过期");
+                break;
+            }
+            if (ChassisMotion_IsDone())
+            {
+                ChassisMotionReport_t rep;
+
+                ChassisMotion_GetReport(&rep);
+                if (ChassisMotion_Succeeded() == false)
+                {
+                    DBG("[seq] 1400mm 未达成: state=%d target=%ld achieved=%ld"
+                        " err=%ld t=%lums\r\n",
+                        (int)rep.state, (long)rep.target, (long)rep.achieved,
+                        (long)rep.error, (unsigned long)rep.elapsed_ms);
+                    seq_fail("前进1400mm未达成");
+                    break;
+                }
+                seq_stop();
+                s_seq.step = SEQ_DONE;
+                DBG("[seq] [PASS] 序列完成: 550mm -> 铲斗%u/%u -> 左转90"
+                    " -> 1400mm (%lums), 铲斗保持 %u deg\r\n",
+                    (unsigned)SEQ_ANG_DOWN, (unsigned)SEQ_ANG_UP,
+                    (unsigned long)rep.elapsed_ms,
+                    (unsigned)Bucket_GetAngle());
+            }
+            else if ((now - s_seq.step_ms) >= SEQ_FWD2_TMO_MS)
+            {
+                seq_fail("前进1400mm超时");
+            }
+            break;
+
+        case SEQ_DONE:
+        case SEQ_FAIL:
         default:
             break;
     }
