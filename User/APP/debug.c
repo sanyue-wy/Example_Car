@@ -2978,8 +2978,8 @@ static void Debug_Run(uint32_t now)
 #define SEQ_FB_WAIT_MS          5000U
 #define SEQ_FB_FRESH_MS          500U
 #define SEQ_FB_STABLE_MS         500U
-#define SEQ_BUCKET_SETTLE_MS     500U
-#define SEQ_BUCKET_TMO_MS       2000U
+#define SEQ_BUCKET_STEP_MS       700U   /* 舵机无反馈: 400ms 行程 + 300ms 稳定 */
+#define SEQ_BUCKET_TMO_MS       3000U
 
 /* 铲斗角度: 中位 BUCKET_ANG_ZERO, 本车 0~180°, 数值越大越"向上" */
 #define SEQ_ANG_MID   ((uint16_t)BUCKET_ANG_ZERO)                   /* 中位/归零 */
@@ -3037,6 +3037,10 @@ static void seq_fail(const char *why)
 {
     if ((s_seq.step == SEQ_FAIL) || (s_seq.step == SEQ_DONE)) { return; }
     Lift_Stop();   /* 本镜像不驱动升降; 失败时顺手清零其输出, 防止残留转动 */
+    DBG("[seq] fail@step=%d bucket=%u done=%u t=%lums\r\n",
+        (int)s_seq.step, (unsigned)Bucket_GetAngle(),
+        (unsigned)(Bucket_IsDone() ? 1U : 0U),
+        (unsigned long)(HAL_GetTick() - s_seq.step_ms));
     seq_stop();
     s_seq.step = SEQ_FAIL;
     DBG("[seq] [FAIL] %s | 已停车, 不重试\r\n", why);
@@ -3134,8 +3138,7 @@ static void Debug_Run(uint32_t now)
         }
 
         case SEQ_BUCKET_UP:
-            if (Bucket_IsDone() &&
-                ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
+            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
             {
                 ret = Bucket_SetAngle(SEQ_ANG_MID);
                 if (ret != 0U)
@@ -3155,8 +3158,7 @@ static void Debug_Run(uint32_t now)
             break;
 
         case SEQ_BUCKET_UP_ZERO:
-            if (Bucket_IsDone() &&
-                ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
+            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
             {
                 DBG("[seq] 铲斗归零完成, 等 %ums\r\n", (unsigned)SEQ_HOLD_MS);
                 s_seq.step    = SEQ_HOLD;
@@ -3235,8 +3237,7 @@ static void Debug_Run(uint32_t now)
             break;
 
         case SEQ_BUCKET_DOWN:
-            if (Bucket_IsDone() &&
-                ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
+            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
             {
                 ret = Bucket_SetAngle(SEQ_ANG_MID);
                 if (ret != 0U)
@@ -3256,8 +3257,7 @@ static void Debug_Run(uint32_t now)
             break;
 
         case SEQ_BUCKET_DOWN_ZERO:
-            if (Bucket_IsDone() &&
-                ((now - s_seq.step_ms) >= SEQ_BUCKET_SETTLE_MS))
+            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
             {
                 s_seq.step = SEQ_DONE;
                 DBG("[seq] [PASS] 序列完成: 铲斗上30/归零 -> 等1s"
