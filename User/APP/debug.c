@@ -3195,7 +3195,7 @@ static void Debug_Run(uint32_t now)
 #define SEQ_HOLD_MS             1000U   /* 铲斗归零后等 1s 再前进 */
 #define SEQ_STOP_HOLD_MS        2000U   /* 前进到位停车后再等 2s */
 #define SEQ_FWD_MM              500.0f  /* 前进 50cm */
-#define SEQ_SPEED_MMPS          490.0f  /* = $pwm:500 实测: 111rpm x pi x 85mm / 60 */
+#define SEQ_SPEED_MMPS          440.0f  /* = $pwm:500 实测 $MSPD 稳定在 410~455 mm/s */
 #define SEQ_FWD_TMO_MS         12000U   /* 理论 5s, 留足余量 */
 
 /* 铲斗角度: 中位 BUCKET_ANG_ZERO, 本车 0~180°, 数值越大越"向上" */
