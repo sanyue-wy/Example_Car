@@ -1,8 +1,9 @@
 /*
  * Forward odometry regression for the Example_Car AT8236 direction setup.
- * New board (2026-12-05): forward raw deltas are M1/M4 positive and M2/M3
- * negative. With logical map {FL=M4, RL=M3, FR=M1, RR=M2}, only RL/RR are
- * inverted (mask 0x0A). This does not verify the board PID loop.
+ * New board (2026-12-07, open-loop $pwm test): driving forward turns all four
+ * motors forward and all four channel counts increase, so neither the command
+ * nor the feedback mask inverts anything (0x00 / 0x00). Logical map is
+ * {FL=M4, RL=M3, FR=M1, RR=M2}. This does not verify the board PID loop.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -10,8 +11,8 @@
 #include "chassis.h"
 #include "app_config.h"
 
-#if CHASSIS_FEEDBACK_INVERT_MASK != 0x0AU
-#error "new-board forward raw deltas: M1/M4 positive, M2/M3 negative; invert logical RL/RR (0x0A)"
+#if CHASSIS_FEEDBACK_INVERT_MASK != 0x00U
+#error "new-board forward raw deltas: all four channels positive; no inversion (0x00)"
 #endif
 
 static Chassis_Feedback_t s_feedback;
@@ -73,10 +74,10 @@ int main(void)
     }
     Chassis_Task(&chassis, 10U); /* Establish encoder baseline. */
 
-    /* Physical M1..M4 while pushing forward: +, -, -, +. */
+    /* Physical M1..M4 while pushing forward: +, +, +, +. */
     s_feedback.wheel_count[0] = 1000;
-    s_feedback.wheel_count[1] = -1000;
-    s_feedback.wheel_count[2] = -1000;
+    s_feedback.wheel_count[1] = 1000;
+    s_feedback.wheel_count[2] = 1000;
     s_feedback.wheel_count[3] = 1000;
     Chassis_Task(&chassis, 20U);
     Chassis_GetOdometry(&chassis, &odometry);
@@ -86,6 +87,6 @@ int main(void)
     assert(odometry.x_mm > 53.0f && odometry.x_mm < 58.0f);
     assert(odometry.y_mm > -0.01f && odometry.y_mm < 0.01f);
 
-    printf("ALL PASS: new-board mixed raw counts produce positive chassis odometry\n");
+    printf("ALL PASS: new-board uniform raw counts produce positive chassis odometry\n");
     return 0;
 }
