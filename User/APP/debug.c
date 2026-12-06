@@ -2990,10 +2990,10 @@ static void Debug_Run(uint32_t now)
 #define SEQ_STOP_HOLD_MS        2000U   /* 前进到位停车后再等 2s */
 
 #define SEQ_FWD_MM              500.0f  /* 前进 50cm */
-#define SEQ_SPEED_MMPS           60.0f
+#define SEQ_SPEED_MMPS          100.0f  /* 前进速度 100mm/s */
 
 /* 超时 = 2s 启动余量 + 2 倍理论用时(与 bench 的定距护栏同口径) */
-#define SEQ_FWD_TMO_MS  (2000U + (2000U * 500U) / 60U)      /* ~18.7s */
+#define SEQ_FWD_TMO_MS  (2000U + (2000U * 500U) / 100U)     /* ~12s */
 
 typedef enum
 {
