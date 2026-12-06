@@ -136,6 +136,21 @@
             }
         },
         {
+            "name": "Car2Seq",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Car2Seq",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_SEQ_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
             "name": "LiftProbe",
             "inherits": "Debug",
             "binaryDir": "${sourceDir}/build/LiftProbe",
@@ -206,6 +221,10 @@
         {
             "name": "ChassisDist",
             "configurePreset": "ChassisDist"
+        },
+        {
+            "name": "Car2Seq",
+            "configurePreset": "Car2Seq"
         },
         {
             "name": "LiftProbe",

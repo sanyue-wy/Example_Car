@@ -167,6 +167,11 @@ endif()
 if(BTDBG_BENCH_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
 endif()
+# 自动动作序列镜像: 前进550mm -> 铲斗下30 -> 上60 -> 左转90 -> 前进1400mm
+# (上电自动执行, 车会跑、铲斗会动!).
+if(BTDBG_SEQ_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE seq_debug=1)
+endif()
 # 升降机构交互诊断: O/U/D/P/X/Z/S 串口命令, 上电不自动动作, 丝杆会动.
 if(BTDBG_LIFT_PROBE_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE lift_probe_debug=1)
