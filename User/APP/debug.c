@@ -99,7 +99,10 @@ static void debug_alive_tick(uint32_t now_ms)
     s_next_ms = now_ms + DBG_ALIVE_PERIOD_MS;
     s_beats++;
 
+#if (seq_debug != 1)
+    /* 序列层独占 PC13 做结果闪码(无串口也能判断), 心跳只打印不动灯 */
     HAL_GPIO_TogglePin(STATUS_LED_GPIO_Port, STATUS_LED_Pin);
+#endif
     DBG("[alive] beat=%lu tick=%lu\r\n",
         (unsigned long)s_beats, (unsigned long)now_ms);
 }
@@ -3018,6 +3021,77 @@ static struct
     volatile uint8_t stop_req;  /* USART1 收到任意字符 */
 } s_seq;
 
+/*==============================================================================
+ * 结果闪码(PC13, 低电平点亮): 没有串口也能看出卡在哪一步
+ *   常亮      = 序列全部完成
+ *   3 闪      = 铲斗步骤超时/失败
+ *   5 闪      = 前进(启动失败 / 未达成 / 超时)
+ *   6 闪      = 等 MAll 反馈超时(驱动板没回数据)
+ *   7 闪      = 其它(含 USART1 手动停车)
+ *   亮 150ms / 灭 250ms, 组间停 1.2s, 一直重复
+ *============================================================================*/
+#define SEQ_LED_ON_MS      150U
+#define SEQ_LED_OFF_MS     250U
+#define SEQ_LED_GAP_MS    1200U
+#define SEQ_LED_SOLID     0xFFU
+
+static uint8_t  s_led_code;
+static uint8_t  s_led_left;
+static uint8_t  s_led_phase;   /* 0=亮 1=灭 2=组间长停 */
+static uint32_t s_led_ms;
+
+static void seq_led_on(void)
+{
+    HAL_GPIO_WritePin(STATUS_LED_PORT, STATUS_LED_PIN, STATUS_LED_ON_STATE);
+}
+
+static void seq_led_off(void)
+{
+    HAL_GPIO_WritePin(STATUS_LED_PORT, STATUS_LED_PIN,
+                      (STATUS_LED_ON_STATE == GPIO_PIN_SET) ? GPIO_PIN_RESET
+                                                            : GPIO_PIN_SET);
+}
+
+static void seq_led_start(uint8_t code)
+{
+    s_led_code  = code;
+    s_led_left  = code;
+    s_led_phase = 0U;
+    s_led_ms    = HAL_GetTick();
+    seq_led_on();
+}
+
+static void seq_led_tick(uint32_t now)
+{
+    uint32_t span;
+
+    if ((s_led_code == 0U) || (s_led_code == SEQ_LED_SOLID)) { return; }
+
+    span = (s_led_phase == 0U) ? SEQ_LED_ON_MS
+         : (s_led_phase == 1U) ? SEQ_LED_OFF_MS
+                               : SEQ_LED_GAP_MS;
+    if ((now - s_led_ms) < span) { return; }
+    s_led_ms = now;
+
+    if (s_led_phase == 0U)
+    {
+        seq_led_off();
+        s_led_left--;
+        s_led_phase = (s_led_left == 0U) ? 2U : 1U;
+    }
+    else if (s_led_phase == 1U)
+    {
+        seq_led_on();
+        s_led_phase = 0U;
+    }
+    else
+    {
+        s_led_left  = s_led_code;
+        s_led_phase = 0U;
+        seq_led_on();
+    }
+}
+
 static void seq_stop(void)
 {
     AT8236_Object *bd = App_GetBoard();
@@ -3037,6 +3111,23 @@ static void seq_fail(const char *why)
 {
     if ((s_seq.step == SEQ_FAIL) || (s_seq.step == SEQ_DONE)) { return; }
     Lift_Stop();   /* 本镜像不驱动升降; 失败时顺手清零其输出, 防止残留转动 */
+    {   /* 闪码: 即使没有串口, 也能从灯上读出卡在哪一步 */
+        uint8_t code;
+
+        switch (s_seq.step)
+        {
+            case SEQ_WAIT_FB:      code = 6U; break;
+            case SEQ_BUCKET_UP:
+            case SEQ_BUCKET_UP_ZERO:
+            case SEQ_BUCKET_DOWN:
+            case SEQ_BUCKET_DOWN_ZERO: code = 3U; break;
+            case SEQ_HOLD:
+            case SEQ_FWD:
+            case SEQ_STOP_HOLD:    code = 5U; break;
+            default:               code = 7U; break;
+        }
+        seq_led_start(code);
+    }
     DBG("[seq] fail@step=%d bucket=%u done=%u t=%lums\r\n",
         (int)s_seq.step, (unsigned)Bucket_GetAngle(),
         (unsigned)(Bucket_IsDone() ? 1U : 0U),
@@ -3090,6 +3181,8 @@ static void Debug_Run(uint32_t now)
 {
     AT8236_Object *bd;
     uint8_t        ret;
+
+    seq_led_tick(now);   /* 结果闪码的节拍 */
 
     if (s_seq.stop_req != 0U)
     {
@@ -3260,6 +3353,10 @@ static void Debug_Run(uint32_t now)
             if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
             {
                 s_seq.step = SEQ_DONE;
+                {   /* PC13 常亮 = 整条序列跑完 */
+                    s_led_code = SEQ_LED_SOLID;
+                    seq_led_on();
+                }
                 DBG("[seq] [PASS] 序列完成: 铲斗上30/归零 -> 等1s"
                     " -> 前进500mm -> 停2s -> 铲斗下30/归零, 铲斗保持 %u deg\r\n",
                     (unsigned)Bucket_GetAngle());
