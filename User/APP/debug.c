@@ -1294,8 +1294,8 @@ static const char *Debug_ChannelPos(void)
 static float Debug_EncSpeedMmps(int32_t denc, uint32_t dt_ms)
 {
     const Chassis_Object *ch = App_GetChassis();
-    float counts_per_rev = 4532.0f;   /* 11 线 x4 x103, 与 app_config.h 一致 */
-    float wheel_mm       = 60.0f;
+    float counts_per_rev = 3960.0f;   /* 11 线 x4 x90, 与 app_config.h 一致 */
+    float wheel_mm       = 80.0f;
 
     if (ch != NULL)
     {
@@ -1493,8 +1493,8 @@ static void Debug_Run(uint32_t now)
 }
 
 /*==============================================================================
- * 第 5 层: servo_debug —— 铲斗 135° 调零并保持(舵机会动!)
- *   一次性输出 BUCKET_ANG_ZERO(135°, 1500us), 之后不再动作;
+ * 第 5 层: servo_debug —— 铲斗 90° 调零并保持(舵机会动!)
+ *   一次性输出 BUCKET_ANG_ZERO(90°, 1500us), 之后不再动作;
  *   用于安装摇臂/确认舵机行程中点。
  *============================================================================*/
 #elif (servo_debug == 1)
@@ -1516,7 +1516,7 @@ static void Debug_Init(void)
     {
         DBG("[servo] [ZERO] -> %u deg (%lu us), 保持不动\r\n",
             (unsigned)DEBUG_BUCKET_ZERO_ANG,
-            (unsigned long)(500U + 2000UL * DEBUG_BUCKET_ZERO_ANG / 270U));
+            (unsigned long)(500U + 2000UL * DEBUG_BUCKET_ZERO_ANG / BUCKET_ANGLE_MAX));
     }
     else
     {
@@ -2657,9 +2657,9 @@ static void Debug_Run(uint32_t now)
 
 /*==============================================================================
  * 第 10 层: test_4_debug —— 第四次检查演示(车会跑, 铲斗会动!)
- *   上电后等待 1s -> 前进 30cm -> 铲斗以 135° 为中位, 向上 30° 再向下 30°
- *   -> 停止。铲斗角度基准固定为 BUCKET_ANG_ZERO(135°), 即:
- *       135° -> 165° -> 105°
+ *   上电后等待 1s -> 前进 30cm -> 铲斗以 90° 为中位, 向上 30° 再向下 30°
+ *   -> 停止。铲斗角度基准固定为 BUCKET_ANG_ZERO(90°), 即:
+ *       90° -> 120° -> 60°
  *   全程非阻塞: Debug_Run 只推进状态机, 实际动作由 5ms 中断里的
  *   ChassisMotion_Tick / Bucket_Tick 执行。
  *============================================================================*/
@@ -2667,7 +2667,7 @@ static void Debug_Run(uint32_t now)
 
 #define T4_WAIT_MS        1000U    /* 上电后等待 1s */
 #define T4_FWD_MM         300.0f   /* 前进 30 cm */
-#define T4_BUCKET_DEG     30U      /* 相对 135° 的上下摆幅(度) */
+#define T4_BUCKET_DEG     30U      /* 相对 90° 的上下摆幅(度) */
 #define T4_DIAG_MS        500U     /* 直行期间四轮反馈打印周期 */
 
 /* 直行保护: MoveStraight 是按编码器里程闭环的, 到 300mm 才自己停;
@@ -2677,16 +2677,16 @@ static void Debug_Run(uint32_t now)
 #define T4_FWD_TIMEOUT_MS 4000U
 #define T4_FWD_HARD_MS    6000U
 
-/* 铲斗三个目标角: 都以 BUCKET_ANG_ZERO(135°) 为基准 */
-#define T4_ANG_CENTER     ((uint16_t)BUCKET_ANG_ZERO)                    /* 135 */
-#define T4_ANG_UP         ((uint16_t)(BUCKET_ANG_ZERO + T4_BUCKET_DEG))  /* 165 */
-#define T4_ANG_DOWN       ((uint16_t)(BUCKET_ANG_ZERO - T4_BUCKET_DEG))  /* 105 */
+/* 铲斗三个目标角: 都以 BUCKET_ANG_ZERO(90°) 为基准 */
+#define T4_ANG_CENTER     ((uint16_t)BUCKET_ANG_ZERO)                    /* 90 */
+#define T4_ANG_UP         ((uint16_t)(BUCKET_ANG_ZERO + T4_BUCKET_DEG))  /* 120 */
+#define T4_ANG_DOWN       ((uint16_t)(BUCKET_ANG_ZERO - T4_BUCKET_DEG))  /* 60 */
 
 typedef enum
 {
     T4_WAIT = 0,       /* 等待 1s */
-    T4_FWD,            /* 直行 30cm, 同时铲斗回中位 135° */
-    T4_BUCKET_UP,      /* 铲斗 135° -> 165° */
+    T4_FWD,            /* 直行 30cm, 同时铲斗回中位 90° */
+    T4_BUCKET_UP,      /* 铲斗 90° -> 120° */
     T4_BUCKET_DOWN,    /* 铲斗 165° -> 105°(相对 135° 向下 30°) */
     T4_DONE,           /* 完成 */
     T4_FAIL            /* 失败, 已停机 */

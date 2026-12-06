@@ -55,10 +55,10 @@ extern "C" {
   *     本车实测映射见 chassis_map.h 的 CHASSIS_WHEEL_MAP。
   *
   * 硬件前提:
-  *   - 底盘 JGA25-370-103K: 60mm轮, 11线编码器, 减速比103, 四倍频后
-  *     输出轴一圈4532计数; 资料空载60rpm约188mm/s, 额定46rpm约145mm/s。
+  *   - 底盘电机: 80mm轮, 11线 AB 双相编码器, 减速比90, 四倍频后
+  *     输出轴一圈 11×4×90 = 3960 计数; 空载/额定转速以实测为准。
   *     现有软件 max_linear=300mm/s 不是电机实测能力或安全速度认证;
-  *   - 驱动板 AT8236 的4路接口按板子丝印M1~M4接电机, 左右轮距默认234mm,
+  *   - 驱动板 AT8236 的4路接口按板子丝印M1~M4接电机, 左右轮距默认249.5mm(车头边实测),
   *     装车后必须实测修改 track_width_mm / wheel_diameter_mm;
   *   - 若某一侧电机机械镜像安装, 正指令反而倒转, 用 invert_mask 对应位取反,
   *     不要靠改接线"凑"方向。
@@ -123,7 +123,7 @@ typedef struct
 
   float    track_width_mm;         /* 左右轮中心距(轮距) */
   float    wheel_diameter_mm;      /* 轮径 */
-  uint32_t counts_per_rev;         /* 输出轴一圈编码器计数(11×4×103=4532) */
+  uint32_t counts_per_rev;         /* 输出轴一圈编码器计数(11×4×90=3960) */
 
   float    max_linear_mmps;        /* 线速度上限 */
   float    max_angular_dps;        /* 角速度上限 */
@@ -209,6 +209,7 @@ struct Chassis_Object
      一旦 BUSY 丢掉 $spd:0, 驱动板按最后速度一直跑。 */
   volatile uint8_t hold_pending;           /* 请求 $spd:0, 发成功才清 */
   volatile uint8_t coast_pending;          /* 请求 $pwm:0, 发成功才清 */
+  volatile uint8_t coast_after_hold;       /* hold 成功后追加一次 $pwm:0 (零目标闭环不可信的板子) */
   volatile uint8_t external_control;       /* 外控仅接管周期输出, 反馈/停车仍由 Task 执行 */
   uint8_t  enabled;                        /* 0 = 强制 HOLD, 忽略一切速度指令(P2-1) */
 
@@ -235,6 +236,12 @@ uint8_t Chassis_SetWheelSpeeds(Chassis_Object *chassis, float left_mmps, float r
 uint8_t Chassis_Stop(Chassis_Object *chassis);
 uint8_t Chassis_Hold(Chassis_Object *chassis);
 uint8_t Chassis_Coast(Chassis_Object *chassis);
+/**
+  * @brief  先 PID 刹车($spd:0), 下一拍再滑行($pwm:0)
+  * @note   用于"驱动板零目标闭环不可信"的实车: 只发 $spd:0 可能压不住轮子,
+  *         追加一次 $pwm:0 断驱动。停车可靠性优先于 HOLD 保持。
+  */
+uint8_t Chassis_BrakeAndCoast(Chassis_Object *chassis);
 uint8_t Chassis_EmergencyStop(Chassis_Object *chassis);
 
 /**
@@ -246,6 +253,13 @@ void    Chassis_SetEnabled(Chassis_Object *chassis, uint8_t enabled);
 /** Task 必须继续运行; Hold/Coast/Stop/disable 撤销外控。调用方保护与 Task 的并发。 */
 void    Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled);
 uint8_t Chassis_IsEnabled(const Chassis_Object *chassis);
+
+/**
+  * @brief  运行期修改线速度/角速度软限幅(供 btdbg 参数表使用)
+  * @note   只在 IDLE 时调用; 越界值被忽略。不改变已经发出的目标。
+  */
+void    Chassis_SetLimits(Chassis_Object *chassis,
+                          float max_linear_mmps, float max_angular_dps);
 
 /**
   * 周期任务(建议 10ms 调用): 斜坡、限幅、下发、反馈、里程计、看门狗

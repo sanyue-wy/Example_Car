@@ -34,28 +34,30 @@ uint8_t g_ec_bd_ready         = 0u;      /* 新鲜有效 MAll 且无 PID 待提�
 uint8_t g_ec_pid_pending      = 0u;      /* RAM 期望值待提交或重启/反馈恢复, 非 Flash ACK */
 uint8_t g_ec_estop_reset      = 0u;      /* 写 1 = 解除急停锁存(执行后自动清零) */
 
-float   g_ec_heading_kp       = 1.0f;    /* 航向环 Kp (里程计推算) */
-float   g_ec_heading_kd       = 0.05f;   /* 航向环 Kd */
+float   g_ec_heading_kp       = 1.2f;    /* HEADING_HOLD_KP (航向环, 里程计推算) */
+float   g_ec_heading_kd       = 0.0f;    /* HEADING_HOLD_KD */
 
 /* 底盘四轮速度环跑在 AT8236 驱动板内部(主控只发 $spd 目标速度), 所以这三个值
  * 是**板内量纲**, 出厂 P0.8/I0.06/D0.5, 范围 0..1000 —— 与升降速度环的
  * 「‰占空比/rps」(Kp≈600) 完全不是一个标度, 不能照抄. */
-float   g_ec_chassis_spd_kp   = 0.8f;    /* AT8236 出厂默认 */
-float   g_ec_chassis_spd_ki   = 0.06f;
-float   g_ec_chassis_spd_kd   = 0.5f;
+float   g_ec_chassis_spd_kp   = 0.690f;  /* 2026-12-06 实车整定 (关 D 消除低速断续) */
+float   g_ec_chassis_spd_ki   = 0.048f;
+float   g_ec_chassis_spd_kd   = 0.000f;
 
-float   g_ec_chassis_v_max    = 300.0f;  /* 12V 空载 ~0.30 m/s */
-float   g_ec_chassis_w_max    = 120.0f;  /* 原地转上限 deg/s */
-float   g_ec_chassis_acc      = 600.0f;  /* 加速度限制 mm/s2 */
+float   g_ec_chassis_v_max    = 400.0f;  /* CHASSIS_V_MAX_MMS */
+float   g_ec_chassis_w_max    = 90.0f;   /* CHASSIS_W_MAX_DPS */
+float   g_ec_chassis_acc      = 600.0f;  /* CHASSIS_ACC_MMS2 */
+float   g_ec_pos_tol_mm       = 5.0f;    /* CHASSIS_POS_TOL_MM */
+float   g_ec_pos_lag_s        = 0.06f;   /* CMOTION_LAG_S */
 
-float   g_ec_servo_min_deg    = 90.0f;   /* 铲斗安全下限: 向下 45° 极限 */
-float   g_ec_servo_max_deg    = 180.0f;  /* 铲斗安全上限: 向上 45° 极限 */
+float   g_ec_servo_min_deg    = 45.0f;   /* 180° 舵机: 向下极限(90°-45°) */
+float   g_ec_servo_max_deg    = 135.0f;  /* 180° 舵机: 向上极限(90°+45°) */
 
-float   g_ec_wheel_dia_mm     = 60.0f;   /* WHEEL_DIAMETER_MM */
-float   g_ec_gear_ratio       = 103.0f;  /* 减速比 */
+float   g_ec_wheel_dia_mm     = 80.0f;   /* WHEEL_DIAMETER_MM */
+float   g_ec_gear_ratio       = 90.0f;   /* 减速比 */
 
 uint8_t g_ec_fb_guard_en      = 1u;       /* 无编码器反馈 300ms 保护: 默认开 */
-uint8_t g_ec_wheel_map_id     = 1u;       /* {3,2,0,1} 版映射 (只读诊断) */
+uint8_t g_ec_wheel_map_id     = 0u;       /* 协议 §2: 0={3,2,0,1}(实车), 1={0,1,2,3} */
 
 /*------------------------------------------------------------------------------
  * 参数表 (>=15 项; 与 caps / 动作回调对应)
@@ -106,9 +108,12 @@ const btdbg_param_t g_example_car_params[] = {
     BTDBG_PARAM("CHASSIS_V_MAX",   g_ec_chassis_v_max,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
     BTDBG_PARAM("CHASSIS_W_MAX",   g_ec_chassis_w_max,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   360.0f),
     BTDBG_PARAM("CHASSIS_ACC",     g_ec_chassis_acc,      BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   5000.0f),
+    BTDBG_PARAM("CHASSIS_POS_TOL", g_ec_pos_tol_mm,       BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.5f,     50.0f),
+    BTDBG_PARAM("CHASSIS_POS_LAG", g_ec_pos_lag_s,        BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,      0.5f),
 
     /* 底盘四轮速度环(AT8236 板内 PID). 写入会让驱动板重启一次并停转,
-     * 所以限 W_IDLE; 量纲是板内的 0..1000, 出厂 0.8/0.06/0.5. */
+     * 所以限 W_IDLE; 量纲是板内的 0..1000.
+     * 本车基线 0.690/0.048/0.000 (出厂 0.8/0.06/0.5; 关 D 后低速不再断续). */
     BTDBG_PARAM("CHASSIS_SPD_KP",  g_ec_chassis_spd_kp,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
     BTDBG_PARAM("CHASSIS_SPD_KI",  g_ec_chassis_spd_ki,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
     BTDBG_PARAM("CHASSIS_SPD_KD",  g_ec_chassis_spd_kd,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),

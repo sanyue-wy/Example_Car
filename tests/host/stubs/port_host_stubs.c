@@ -171,6 +171,14 @@ void ChassisMotion_Hold(void)
     g_stub_chassis.external_control = 0u;
     g_stub_motion_state = CMOTION_IDLE;
 }
+int g_stub_brake_coast_calls = 0;
+uint8_t Chassis_BrakeAndCoast(Chassis_Object *chassis)
+{
+    g_stub_brake_coast_calls++;
+    if (chassis != NULL) { chassis->external_control = 0u; }
+    g_stub_motion_state = CMOTION_IDLE;
+    return 0u;
+}
 void ChassisMotion_Stop(void)
 {
     g_stub_chassis_stop_calls++;
@@ -187,6 +195,39 @@ uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t t)
     (void)angle_deg; (void)w_dps; (void)t;
     g_stub_turn_calls++;
     return 0u;
+}
+float g_stub_straight_v_max = -1.0f;
+float g_stub_straight_acc = -1.0f;
+float g_stub_straight_pos_tol = -1.0f;
+float g_stub_straight_lag = -1.0f;
+float g_stub_heading_kp = -1.0f;
+float g_stub_heading_kd = -1.0f;
+float g_stub_chassis_v_limit = -1.0f;
+float g_stub_chassis_w_limit = -1.0f;
+void ChassisMotion_SetStraightTuning(float v_max_mms, float acc_mmps2,
+                                     float pos_tol_mm, float lag_s)
+{
+    g_stub_straight_v_max = v_max_mms;
+    g_stub_straight_acc = acc_mmps2;
+    g_stub_straight_pos_tol = pos_tol_mm;
+    g_stub_straight_lag = lag_s;
+}
+void ChassisMotion_SetTurnTuning(float w_max_dps, float acc_dps2, float ang_tol_deg)
+{
+    (void)w_max_dps; (void)acc_dps2; (void)ang_tol_deg;
+}
+void ChassisMotion_SetHeadingTuning(float kp, float kd, float max_dps)
+{
+    (void)max_dps;
+    g_stub_heading_kp = kp;
+    g_stub_heading_kd = kd;
+}
+void Chassis_SetLimits(Chassis_Object *chassis, float max_linear_mmps,
+                       float max_angular_dps)
+{
+    (void)chassis;
+    g_stub_chassis_v_limit = max_linear_mmps;
+    g_stub_chassis_w_limit = max_angular_dps;
 }
 int  ChassisMotion_GetState(void) { return g_stub_motion_state; }
 void ChassisMotion_GetReport(ChassisMotionReport_t *out)

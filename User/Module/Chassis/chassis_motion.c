@@ -24,6 +24,20 @@
    相当于提前一点开始减速。  标注 TUNE: 需实车标定。 */
 #define CMOTION_LAG_S         0.06f
 
+/* 运行期可调参数: 初值 = app_config.h / chassis_motion.c 的编译期默认,
+ * 由 ChassisMotion_Set*Tuning() 从 btdbg 参数表写入。 */
+static float s_v_max    = CHASSIS_V_MAX_MMS;
+static float s_w_max    = CHASSIS_W_MAX_DPS;
+static float s_acc      = CHASSIS_ACC_MMS2;
+static float s_acc_w    = CHASSIS_ACC_DPS2;
+static float s_pos_tol  = CHASSIS_POS_TOL_MM;
+static float s_ang_tol  = CHASSIS_ANG_TOL_DEG;
+static float s_lag_s    = CMOTION_LAG_S;
+static float s_head_kp  = HEADING_HOLD_KP;
+static float s_head_kd  = HEADING_HOLD_KD;
+static float s_head_max = HEADING_HOLD_MAX_DPS;
+static float s_head_last_err;
+
 /* Private variables ---------------------------------------------------------*/
 
 static Chassis_Object *s_chassis;
@@ -111,6 +125,7 @@ static void CMotion_Begin(ChassisMotion_e action, float target, float speed,
                     timeout_ms;
 
     s_heading_ref_deg = yaw;
+    s_head_last_err   = 0.0f;
 
     /* P0-5: 转角累积量从 0 开始, 起点航向作为第一个参考 */
     s_turn_accum  = 0.0f;
@@ -143,8 +158,9 @@ static void CMotion_Finish(ChassisMotionState_e state)
     {
         /* P0-4: 已经靠减速段把速度降到最低, 用硬停而不是带斜坡的 Stop,
            避免"到位后再滑 0.2s" 的额外超程。
-           Chassis_Hold 只置标志(P0-1), 真正发送在 Chassis_Task。 */
-        (void)Chassis_Hold(s_chassis);
+           BrakeAndCoast: 先 $spd:0 刹车, 下一拍 $pwm:0 断驱动 —— 实车驱动板
+           在零目标闭环下可能压不住轮子, 单发 $spd:0 会失效。 */
+        (void)Chassis_BrakeAndCoast(s_chassis);
     }
 }
 
@@ -207,6 +223,39 @@ bool ChassisMotion_PoseInField(float x_mm, float y_mm)
            (y_mm <= (TRACK_Y_MAX + GEOFENCE_MARGIN_MM));
 }
 
+/**
+  * @brief  运行期设置直线动作参数(上位机 btdbg 用)
+  * @note   任一入参越界则保持原值; 只在 IDLE 时调用, 不打断进行中的动作。
+  */
+void ChassisMotion_SetStraightTuning(float v_max_mms, float acc_mmps2,
+                                     float pos_tol_mm, float lag_s)
+{
+    if ((v_max_mms > 0.0f) && (v_max_mms <= 1000.0f)) { s_v_max = v_max_mms; }
+    if ((acc_mmps2 > 0.0f) && (acc_mmps2 <= 10000.0f)) { s_acc = acc_mmps2; }
+    if ((pos_tol_mm > 0.0f) && (pos_tol_mm <= 100.0f)) { s_pos_tol = pos_tol_mm; }
+    if ((lag_s >= 0.0f) && (lag_s <= 0.5f)) { s_lag_s = lag_s; }
+}
+
+/**
+  * @brief  运行期设置原地转参数
+  */
+void ChassisMotion_SetTurnTuning(float w_max_dps, float acc_dps2, float ang_tol_deg)
+{
+    if ((w_max_dps > 0.0f) && (w_max_dps <= 720.0f)) { s_w_max = w_max_dps; }
+    if ((acc_dps2 > 0.0f) && (acc_dps2 <= 10000.0f)) { s_acc_w = acc_dps2; }
+    if ((ang_tol_deg > 0.0f) && (ang_tol_deg <= 90.0f)) { s_ang_tol = ang_tol_deg; }
+}
+
+/**
+  * @brief  运行期设置无陀螺仪航向保持参数
+  */
+void ChassisMotion_SetHeadingTuning(float kp, float kd, float max_dps)
+{
+    if ((kp >= 0.0f) && (kp <= 10.0f)) { s_head_kp = kp; }
+    if ((kd >= 0.0f) && (kd <= 5.0f)) { s_head_kd = kd; }
+    if ((max_dps > 0.0f) && (max_dps <= 360.0f)) { s_head_max = max_dps; }
+}
+
 uint8_t ChassisMotion_MoveStraight(float dist_mm, float v_mms, uint32_t timeout_ms)
 {
     float v;
@@ -222,7 +271,7 @@ uint8_t ChassisMotion_MoveStraight(float dist_mm, float v_mms, uint32_t timeout_
 
     v = CMotion_Abs(v_mms);
     if (v < CMOTION_MIN_V) { v = CMOTION_MIN_V; }
-    if (v > CHASSIS_V_MAX_MMS) { v = CHASSIS_V_MAX_MMS; }
+    if (v > s_v_max) { v = s_v_max; }
 
     CMotion_Begin(CMOVE_STRAIGHT, dist_mm, v, timeout_ms);
     return 0U;
@@ -243,7 +292,7 @@ uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t timeout_ms)
 
     w = CMotion_Abs(w_dps);
     if (w < CMOTION_MIN_W) { w = CMOTION_MIN_W; }
-    if (w > CHASSIS_W_MAX_DPS) { w = CHASSIS_W_MAX_DPS; }
+    if (w > s_w_max) { w = s_w_max; }
 
     CMotion_Begin(CMOVE_TURN, angle_deg, w, timeout_ms);
     return 0U;
@@ -337,7 +386,7 @@ void ChassisMotion_Tick(void)
 
             s_progress = along;
 
-            if (remaining <= CHASSIS_POS_TOL_MM)
+            if (remaining <= s_pos_tol)
             {
                 s_report.error = s_target - along;
                 CMotion_Finish(CMOTION_DONE);
@@ -348,18 +397,24 @@ void ChassisMotion_Tick(void)
                并扣掉指令延迟对应的"还会多走"的距离 */
             v_cmd = s_speed;
             {
-                float decel = sqrtf(2.0f * CHASSIS_ACC_MMS2 * remaining);
+                float decel = sqrtf(2.0f * s_acc * remaining);
                 if (decel < v_cmd) { v_cmd = decel; }
             }
-            v_cmd -= v_cmd * CMOTION_LAG_S;    /* 等效提前量 */
+            v_cmd -= v_cmd * s_lag_s;          /* 等效提前量 */
             if (v_cmd < CMOTION_MIN_V) { v_cmd = CMOTION_MIN_V; }
             if (v_cmd > s_speed)       { v_cmd = s_speed; }
 
             /* 航向保持: 编码器航向误差 -> 角速度修正 */
             err   = CMotion_WrapDeg(s_heading_ref_deg - yaw);
-            w_cmd = HEADING_HOLD_KP * err;
-            if (w_cmd > HEADING_HOLD_MAX_DPS)  { w_cmd = HEADING_HOLD_MAX_DPS; }
-            if (w_cmd < -HEADING_HOLD_MAX_DPS) { w_cmd = -HEADING_HOLD_MAX_DPS; }
+            w_cmd = s_head_kp * err;
+            if (s_head_kd > 0.0f)
+            {
+                /* Tick 周期 5ms; D 项对编码器航向量化噪声敏感, 默认 Kd=0 */
+                w_cmd += s_head_kd * ((err - s_head_last_err) / 0.005f);
+            }
+            s_head_last_err = err;
+            if (w_cmd > s_head_max)  { w_cmd = s_head_max; }
+            if (w_cmd < -s_head_max) { w_cmd = -s_head_max; }
 
             (void)Chassis_SetVelocity(s_chassis, dir * v_cmd, w_cmd);
             break;
@@ -379,7 +434,7 @@ void ChassisMotion_Tick(void)
             s_progress = s_turn_accum;
             remaining  = (s_target - s_turn_accum) * dir;
 
-            if (remaining <= CHASSIS_ANG_TOL_DEG)
+            if (remaining <= s_ang_tol)
             {
                 s_report.error = s_target - s_turn_accum;
                 CMotion_Finish(CMOTION_DONE);
@@ -389,10 +444,10 @@ void ChassisMotion_Tick(void)
             /* P0-4: 转向同样减速 */
             w_cmd_t = s_speed;
             {
-                float decel = sqrtf(2.0f * CHASSIS_ACC_DPS2 * remaining);
+                float decel = sqrtf(2.0f * s_acc_w * remaining);
                 if (decel < w_cmd_t) { w_cmd_t = decel; }
             }
-            w_cmd_t -= w_cmd_t * CMOTION_LAG_S;
+            w_cmd_t -= w_cmd_t * s_lag_s;
             if (w_cmd_t < CMOTION_MIN_W) { w_cmd_t = CMOTION_MIN_W; }
             if (w_cmd_t > s_speed)       { w_cmd_t = s_speed; }
 

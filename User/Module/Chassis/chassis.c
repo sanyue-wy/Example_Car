@@ -407,7 +407,7 @@ static void Chassis_WrapYaw(float *yaw_rad)
 /* Exported functions ---------------------------------------------------------*/
 
 /**
-  * @brief  本工程默认配置(JGA25-370-103K, 60mm 轮, 234mm 轮距)
+  * @brief  本工程默认配置(80mm 轮, 249.5mm 轮距, 减速比90)
   */
 void Chassis_DefaultConfig(Chassis_Config_t *cfg)
 {
@@ -418,9 +418,9 @@ void Chassis_DefaultConfig(Chassis_Config_t *cfg)
 
   memset(cfg, 0, sizeof(*cfg));
   cfg->name                 = "CHASSIS";
-  cfg->track_width_mm       = 234.0f;
-  cfg->wheel_diameter_mm    = 60.0f;
-  cfg->counts_per_rev       = 4532U; /* 11 线 × 4 倍频 × 103 减速比 */
+  cfg->track_width_mm       = 249.5f;
+  cfg->wheel_diameter_mm    = 80.0f;
+  cfg->counts_per_rev       = 3960U; /* 11 线 × 4 倍频 × 90 减速比 */
   cfg->max_linear_mmps      = 300.0f;
   cfg->max_angular_dps      = 180.0f;
   cfg->max_wheel_mmps       = 1000.0f; /* 驱动板 $spd 上限 */
@@ -514,6 +514,7 @@ uint8_t Chassis_SetVelocity(Chassis_Object *chassis, float v_mmps, float omega_d
   chassis->mode = ((v_mmps == 0.0f) && (omega_dps == 0.0f)) ?
                   CHASSIS_MODE_STOPPING : CHASSIS_MODE_VELOCITY;
   chassis->target_dirty = 1U;
+  chassis->coast_after_hold = 0U;   /* 新运动取消上一轮"刹车后滑行" */
   return (uint8_t)CHASSIS_OK;
 }
 
@@ -580,8 +581,9 @@ uint8_t Chassis_Hold(Chassis_Object *chassis)
   chassis->stats.hold_count++;
 
   /* 指令先置 pending 再置 mode, 保证 Task 看到 HOLD 时一定会补发 */
-  chassis->hold_pending  = 1U;
-  chassis->coast_pending = 0U;
+  chassis->hold_pending    = 1U;
+  chassis->coast_pending   = 0U;
+  chassis->coast_after_hold = 0U;
   return (uint8_t)CHASSIS_OK;
 }
 
@@ -609,8 +611,38 @@ uint8_t Chassis_Coast(Chassis_Object *chassis)
     return (uint8_t)CHASSIS_ERR_BUSY;
   }
 
-  chassis->coast_pending = 1U;
-  chassis->hold_pending  = 0U;
+  chassis->coast_pending    = 1U;
+  chassis->hold_pending     = 0U;
+  chassis->coast_after_hold = 0U;
+  return (uint8_t)CHASSIS_OK;
+}
+
+/**
+  * @brief  先刹车再滑行: $spd:0 之后追加一次 $pwm:0
+  * @note   现场驱动板在零目标闭环下压不住轮子(见 app.c 的 zero-target 注释),
+  *         单发 $spd:0 不可靠。这里保留一帧 $spd:0 作为减速, 下一拍用
+  *         $pwm:0 断开驱动, 保证轮子确实停下。
+  */
+uint8_t Chassis_BrakeAndCoast(Chassis_Object *chassis)
+{
+  if ((chassis == NULL) || (chassis->initialized == 0U))
+  {
+    return (uint8_t)CHASSIS_ERR_STATE;
+  }
+
+  chassis->target_v_mmps = 0.0f;
+  chassis->target_w_dps  = 0.0f;
+  chassis->cmd_v_mmps    = 0.0f;
+  chassis->cmd_w_dps     = 0.0f;
+  chassis->target_dirty  = 0U;
+  chassis->external_control = 0U;
+  chassis->mode          = CHASSIS_MODE_HOLD;
+  chassis->stats.hold_count++;
+
+  chassis->hold_pending     = 1U;
+  chassis->coast_pending    = 0U;
+  chassis->coast_after_hold =
+      ((chassis->ops != NULL) && (chassis->ops->coast != NULL)) ? 1U : 0U;
   return (uint8_t)CHASSIS_OK;
 }
 
@@ -674,6 +706,14 @@ void Chassis_Task(Chassis_Object *chassis, uint32_t now_ms)
     if (Chassis_SendHold(chassis, now_ms) == 0U)
     {
       chassis->hold_pending = 0U;
+      if (chassis->coast_after_hold != 0U)
+      {
+        /* 刹车帧已发出; 下一拍再发 $pwm:0 断开驱动, 防止零目标闭环
+           在特性异常的板子上继续出力。 */
+        chassis->coast_after_hold = 0U;
+        chassis->coast_pending    = 1U;
+        chassis->mode             = CHASSIS_MODE_COAST;
+      }
     }
     Chassis_UpdateFeedback(chassis, now_ms);
     return;      /* 本拍不再发速度帧, 保证停车帧优先 */
@@ -820,11 +860,29 @@ void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled)
   chassis->target_v_mmps = chassis->target_w_dps = 0.0f;
   chassis->cmd_v_mmps = chassis->cmd_w_dps = 0.0f;
   chassis->target_dirty = 0U;
+  chassis->coast_after_hold = 0U;
 }
 
 uint8_t Chassis_IsEnabled(const Chassis_Object *chassis)
 {
   return (chassis == NULL) ? 0U : chassis->enabled;
+}
+
+void Chassis_SetLimits(Chassis_Object *chassis,
+                       float max_linear_mmps, float max_angular_dps)
+{
+  if ((chassis == NULL) || (chassis->initialized == 0U))
+  {
+    return;
+  }
+  if ((max_linear_mmps > 0.0f) && (max_linear_mmps <= 2000.0f))
+  {
+    chassis->cfg.max_linear_mmps = max_linear_mmps;
+  }
+  if ((max_angular_dps > 0.0f) && (max_angular_dps <= 720.0f))
+  {
+    chassis->cfg.max_angular_dps = max_angular_dps;
+  }
 }
 
 float Chassis_GetTargetLinearMmps(const Chassis_Object *chassis)

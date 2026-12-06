@@ -12,7 +12,7 @@
 
 #define BUCKET_FREQ_HZ     50U      /* 舵机标准 50Hz */
 #define BUCKET_MIN_US      500U     /* 0 度 */
-#define BUCKET_MAX_US      2500U    /* 270 度 */
+#define BUCKET_MAX_US      2500U    /* BUCKET_ANGLE_MAX 度(本车 180°) */
 
 /* Private variables ---------------------------------------------------------*/
 
@@ -43,19 +43,26 @@ static uint16_t Bucket_PoseToAngle(BucketPose_e pose)
 }
 
 /**
-  * @brief  角度(0~270) -> 脉宽(500~2500us) 并写到通道
+  * @brief  角度(0~BUCKET_ANGLE_MAX) -> 脉宽(500~2500us) 并写到通道
   */
 static void Bucket_WriteAngle(uint16_t deg)
 {
     uint32_t pulse;
+    uint16_t logical_deg;
 
-    if (deg > 270U) { deg = 270U; }
+    if (deg > (uint16_t)BUCKET_ANGLE_MAX) { deg = (uint16_t)BUCKET_ANGLE_MAX; }
+    logical_deg = deg;
+
+#if (BUCKET_DIR_INVERT != 0)
+    deg = (uint16_t)((uint16_t)BUCKET_ANGLE_MAX - deg);   /* 机械反向: 0°<->180° */
+#endif
 
     pulse = BUCKET_MIN_US +
-            ((BUCKET_MAX_US - BUCKET_MIN_US) * (uint32_t)deg) / 270U;
+            ((BUCKET_MAX_US - BUCKET_MIN_US) * (uint32_t)deg) /
+            (uint32_t)BUCKET_ANGLE_MAX;
 
     (void)PWM_Channel_SetPulse(&s_pwm, pulse);
-    s_angle_now = deg;
+    s_angle_now = logical_deg;
 }
 
 /* Exported functions ---------------------------------------------------------*/
@@ -115,7 +122,7 @@ uint8_t Bucket_SetAngle(uint16_t deg)
 {
     if (s_inited == 0U) { return 2U; }
     if (s_armed == 0U)  { return 1U; }
-    if (deg > 270U)     { return 2U; }
+    if (deg > (uint16_t)BUCKET_ANGLE_MAX) { return 2U; }
 
     s_pose          = (BucketPose_e)BUCKET_POSE_NUM;  /* 非姿态表角度 */
     s_angle_from    = s_angle_now;
@@ -195,7 +202,7 @@ void Bucket_Tick(void)
 
     now = from + (int32_t)((float)(to - from) * t);
     if (now < 0)   { now = 0; }
-    if (now > 270) { now = 270; }
+    if (now > (int32_t)BUCKET_ANGLE_MAX) { now = (int32_t)BUCKET_ANGLE_MAX; }
 
     Bucket_WriteAngle((uint16_t)now);
 }

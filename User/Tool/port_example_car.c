@@ -125,6 +125,9 @@ static void port_hw_stop(void)
     __disable_irq();
     ChassisMotion_Hold();          /* 底盘立即 hold */
     DC_Motor_EmergencyStopAll();   /* 全部执行器紧急停止并锁存 */
+    /* 急停最终一定要落一帧 $pwm:0: 这块板子零目标闭环可能压不住轮子。
+       必须放在 EmergencyStopAll 之后, 否则 SetEnabled(0) 内部的 Hold 会清掉它。 */
+    (void)Chassis_BrakeAndCoast((Chassis_Object *)App_GetChassis());
     Lift_Stop();                   /* 升降输出 0 */
     Bucket_Disarm();               /* 停止舵机 PWM 输出 */
     s_single_wheel_active = 0u;
@@ -143,6 +146,8 @@ static void port_soft_stop(void)
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
     ChassisMotion_Hold();          /* 无斜坡, 可靠排入下一拍零速; 不锁存急停 */
+    /* 单轮调试/动作结束时同样追加 $pwm:0, 避免 $spd:0 压不住时轮子继续转 */
+    (void)Chassis_BrakeAndCoast((Chassis_Object *)App_GetChassis());
     Lift_Stop();
     s_single_wheel_active = 0u;
     s_motion_active = 0u;
@@ -267,6 +272,9 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
         if ((mode == 0u) || (((mode == 1u) || (mode == 3u)) && target == 0.0f))
         {
             port_soft_stop(); /* 不依赖 ready; 所有停车统一 pending HOLD */
+            s_last_motor_id     = motor_id;
+            s_last_motor_mode   = mode;
+            s_last_motor_target = 0.0f;   /* 让 0x11 的目标线同步归零 */
             BtDbg_NotifyMotionDone();
             return BTDBG_OK;
         }
@@ -276,7 +284,10 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
         case 1u:
             if ((target < -PORT_WHEEL_SPEED_MAX_MMS) ||
                 (target > PORT_WHEEL_SPEED_MAX_MMS)) { return BTDBG_E_RANGE; }
-            arr[phys] = (int16_t)(-target); /* 实车速度模式符号归一化 */
+            /* 与底盘 0x34 使用同一套逐轮换向: 逻辑轮 invert_mask 决定符号。
+               以前这里统一取反, 导致"正=向前"在单轮和底盘两条路径上不一致。 */
+            arr[phys] = (int16_t)(((CHASSIS_INVERT_MASK >> motor_id) & 0x1U) ?
+                                  -target : target);
             break;
         case 3u:
             if ((target < -PORT_OPENLOOP_PCT_MAX) ||
@@ -795,6 +806,24 @@ static void port_apply_chassis_gains(void)
     __set_PRIMASK(primask);
 }
 
+/* 把参数表里的底盘运动参数真正下发到 Chassis / ChassisMotion。
+ * 不调用这里, 上位机写 HEADING_KP/CHASSIS_ACC 只会改一个没人读的变量。 */
+static void port_apply_motion_params(void)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+
+    if (ch != NULL)
+    {
+        Chassis_SetLimits(ch, g_ec_chassis_v_max, g_ec_chassis_w_max);
+    }
+    ChassisMotion_SetStraightTuning(g_ec_chassis_v_max, g_ec_chassis_acc,
+                                    g_ec_pos_tol_mm, g_ec_pos_lag_s);
+    ChassisMotion_SetTurnTuning(g_ec_chassis_w_max, CHASSIS_ACC_DPS2,
+                                CHASSIS_ANG_TOL_DEG);
+    ChassisMotion_SetHeadingTuning(g_ec_heading_kp, g_ec_heading_kd,
+                                   HEADING_HOLD_MAX_DPS);
+}
+
 static void port_on_param_changed(const btdbg_param_t *p)
 {
     if (p == NULL || p->id == NULL) { return; }
@@ -813,6 +842,14 @@ static void port_on_param_changed(const btdbg_param_t *p)
              strcmp(p->id, "CHASSIS_SPD_KD") == 0)
     {
         port_apply_chassis_gains();
+    }
+    else if (strcmp(p->id, "HEADING_KP") == 0 || strcmp(p->id, "HEADING_KD") == 0 ||
+             strcmp(p->id, "CHASSIS_V_MAX") == 0 || strcmp(p->id, "CHASSIS_W_MAX") == 0 ||
+             strcmp(p->id, "CHASSIS_ACC") == 0 ||
+             strcmp(p->id, "CHASSIS_POS_TOL") == 0 ||
+             strcmp(p->id, "CHASSIS_POS_LAG") == 0)
+    {
+        port_apply_motion_params();
     }
     else if (strcmp(p->id, "ESTOP_RESET") == 0)
     {
@@ -859,6 +896,7 @@ void PortExampleCar_Init(void)
 
     /* 上电先把参数表里的增益同步到控制器, 保证"读到的设备值"就是"在跑的值" */
     port_apply_lift_gains();
+    port_apply_motion_params();
 
     /* 台架调试态允许舵机输出: 否则 0x33 永远回 4(State) —— Bucket 默认不 Armed,
      * 而 btdbg 通道里没有别的途径去 Arm 它(比赛流程的 Arm 在 app.c 起跑分支里). */

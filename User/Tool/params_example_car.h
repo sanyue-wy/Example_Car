@@ -57,6 +57,8 @@ extern float   g_ec_chassis_spd_kd;   /* 底盘驱动板速度环 Kd */
 extern float   g_ec_chassis_v_max;    /* 线速度上限 mm/s */
 extern float   g_ec_chassis_w_max;    /* 角速度上限 deg/s */
 extern float   g_ec_chassis_acc;      /* 加速度限制 mm/s2 */
+extern float   g_ec_pos_tol_mm;       /* 定距到位容差 mm */
+extern float   g_ec_pos_lag_s;        /* 指令滞后补偿 s */
 
 /* 铲斗舵机安全限位 */
 extern float   g_ec_servo_min_deg;    /* 安全下限 deg */

@@ -75,6 +75,27 @@ void ChassisMotion_SetPose(float x_mm, float y_mm, float theta_deg);
 void ChassisMotion_GetPose(float *x_mm, float *y_mm, float *theta_deg);
 
 /**
+ * @brief  运行期设置直线动作参数(供 btdbg 参数表使用)
+ * @param  v_max_mms   最大线速度(mm/s), 0 < v <= 1000
+ * @param  acc_mmps2   减速度(mm/s^2), 0 < a <= 10000
+ * @param  pos_tol_mm  到位容差(mm), 0 < tol <= 100
+ * @param  lag_s       指令滞后补偿(s), 0 <= lag <= 0.5
+ * @note   越界参数被忽略, 保持原值; 只应在动作 IDLE 时调用。
+ */
+void ChassisMotion_SetStraightTuning(float v_max_mms, float acc_mmps2,
+                                     float pos_tol_mm, float lag_s);
+
+/**
+ * @brief  运行期设置原地转参数
+ */
+void ChassisMotion_SetTurnTuning(float w_max_dps, float acc_dps2, float ang_tol_deg);
+
+/**
+ * @brief  运行期设置航向保持参数
+ */
+void ChassisMotion_SetHeadingTuning(float kp, float kd, float max_dps);
+
+/**
  * @brief  走直线(非阻塞, 立即返回)
  * @param  dist_mm  有符号距离, 正=前进
  * @param  v_mms    绝对速度(mm/s), 会被限幅到 CHASSIS_V_MAX_MMS

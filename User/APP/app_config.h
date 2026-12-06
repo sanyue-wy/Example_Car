@@ -57,28 +57,28 @@ extern "C" {
  * 3. 机械参数
  *============================================================================*/
 
-/* 轮径(mm): 实测 Ø60mm(单位是 mm, 不是 60cm)。
- * 标定方法: chassis_debug 直行 1000mm, 实测走 1050mm -> 60 * 1000/1050 */
-#define WHEEL_DIAMETER_MM        60.0f
+/* 轮径(mm): 实测 Ø80mm(单位是 mm, 不是 80cm)。
+ * 标定方法: chassis_debug 直行 1000mm, 实测走 1050mm -> 80 * 1000/1050 */
+#define WHEEL_DIAMETER_MM        80.0f
 
-/* 底盘资料基线(2026-12-05 用户确认): JGA25-370-103K, 减速比103, 轮径60mm。
- * JGA 表中空载60rpm、额定46rpm; 60mm轮对应约188/145mm/s, 非实车测速。
- * 不使用另一张 CGM25-370 表的100减速比/85rpm/55rpm数据。
- * 编码器每电机轴圈每路11个信号, 四倍频后输出轴一圈4532计数。
+/* 底盘资料基线(2026-12-05 用户确认): 减速比90, 轮径80mm。
+ * 编码器为 AB 双相增量式磁性霍尔, 电机轴每圈每路11个脉冲;
+ * 四倍频后输出轴一圈 11×4×90 = 3960 计数。
+ * 空载/额定转速以实测为准, 不套用其它减速比档位的资料表。
  * 下列值用于主控换算, 不代表驱动板 Flash 已同步; SpeedDir 不写板内参数。 */
 #define ENCODER_PPR              11
 #define ENCODER_MULT             4       /* TI12 四倍频 */
-#define GEAR_RATIO               103.0f
+#define GEAR_RATIO               90.0f
 #define ENCODER_CPR              ((uint32_t)((float)ENCODER_PPR * ENCODER_MULT * GEAR_RATIO))
 
-/* 左右轮中心距(mm): 实测车头方向左右两轮中心距 = 234mm,
+/* 左右轮中心距(mm): 车头所在边(车宽方向)实测 = 249.5mm,
  * 用于里程计航向与原地转弧长换算。
  * 标定方法: chassis_debug 原地转 90deg x4, 实测角度偏差按比例修正 */
-#define TRACK_WIDTH_MM           234.0f
+#define TRACK_WIDTH_MM           249.5f
 
-/* 前后轴距(mm): 实测车尾到车头 = 235mm。
+/* 前后轴距(mm): 车身另一边(车头到车尾方向)实测 = 260mm。
  * 差速底盘运动学不用, 仅保留给日志/后续扩展 */
-#define WHEEL_BASE_MM            235.0f
+#define WHEEL_BASE_MM            260.0f
 
 /* ---- 四轮逻辑位置 -> AT8236 通道(实车接线) ----
  * 映射本体放在 chassis_map.h(调试层也包含同一份, 避免两处不一致):
@@ -90,13 +90,22 @@ extern "C" {
  * bit0..bit3 对应逻辑轮 0..3(左前/左后/右前/右后)。两个掩码
  * 分别控制指令方向和反馈方向，不能因为一个方向变化就自动修改另一个。
  *
- * 【2026-12-05 台架确认】驱动板已读回 mtype=2 / mline=11 / mphase=103 /
- * wheel_diameter=60。当前接法下四路手转向前均计数减小，向后均增大；
- * 前三路由CSV核对，第四路由操作员补充确认，因此反馈四位全部取反。
- * 这取代旧 mtype=1 时向前计数增大的结论；未证明板内速度闭环已恢复。
- * 指令侧仍保留此前0x0F，不能仅由手转结果推定，需独立有界验证。 */
-#define CHASSIS_INVERT_MASK           0x0FU   /* 暂保留: mtype=2 下指令方向仍待验证 */
-#define CHASSIS_FEEDBACK_INVERT_MASK  0x0FU   /* mtype=2: 前进原始计数减小, 四轮归一化 */
+ * 【2026-12-05 整车手推实测】前进时原始计数: M1/M3 增大, M2/M4 减小。
+ * 逻辑映射 {FL=M4, RL=M3, FR=M1, RR=M2} => FL(M4) 和 RR(M2) 需要取反,
+ * 即 bit0|bit3 = 0x09。此前 0x0A 的手转结论作废, 以整车手推为准。
+ * 指令侧 0x09: 2026-12-05 架空实测 M2/M4 对正指令反转, 逻辑 FL(M4)/RR(M2)
+ * 需要取反, 与反馈侧一致。若改用 0x32 单轮速度模式验证, 注意 port 内部对
+ * mode=1 还有一层 -target 归一化, 观察到的方向不能直接当作底盘指令方向。 */
+/* 【2026-12-06 新车实测，覆盖 12-05 结论】
+ * 旧 mask 0x09 下 0x34 向前只有 M3(RL) 向前，M1/M2/M4 向后；
+ * 结合 $spd:+100 四路实测（M1 物理向后，M2/M3/M4 向前）：
+ *   - 指令侧只有逻辑 FR(M1) 需要取反 -> bit2 = 0x04；
+ *   - 旧 0x09 其实已经把 M2/M4 取反了，再"取反 M2/M4"会变成双重取反。
+ * 手推前进实测：M1 计数增大，M2/M3/M4 减小 ->
+ *   逻辑 FL(M4)/RL(M3)/RR(M2) 取反 -> bit0|bit1|bit3 = 0x0B。
+ * 两个 mask 解耦：指令侧修方向，反馈侧修里程计符号。 */
+#define CHASSIS_INVERT_MASK           0x04U   /* 仅 FR(M1) 取反 */
+#define CHASSIS_FEEDBACK_INVERT_MASK  0x0BU   /* FL/RL/RR (M4/M3/M2) 取反 */
 
 /* ---- 升降丝杆 ---- */
 /* 导程(mm/圈): 实测 电机输出轴(减速箱输出)转一圈 -> 平台上升 10mm。
@@ -120,7 +129,7 @@ extern "C" {
 #define AT8236_UART_HANDLE       (&huart2)
 #define AT8236_MOTOR_TYPE        AT8236_MOTOR_310   /* 主控候选值: 按板手册A->A/B->B选310; 实际相序未验证, 禁止据此自动写板 */
 #define AT8236_ENCODER_LINES     11U
-#define AT8236_GEAR_RATIO        103U
+#define AT8236_GEAR_RATIO        90U
 #define AT8236_DEADZONE          1600U
 
 /* 升降电机: 编码器直流电机直驱丝杆 */
@@ -230,33 +239,44 @@ extern "C" {
 #define LIFT_ZERO_AT_POWERUP     1
 
 /*==============================================================================
- * 8. 舵机角度 (度; 0~270 舵机, 500us~2500us, 角度与脉宽线性对应)。
+ * 8. 舵机角度 (度; 本车为 180° 舵机, 500us~2500us, 角度与脉宽线性对应)。
  *
- *  【本车实测机械行程】铲斗摇臂只能 向上 45° / 向下 45°:
- *      - 中位(水平)          = 135°  (1500us)
- *      - 向上极限(向上 45°)  = 180°
- *      - 向下极限(向下 45°)  = 90°
- *  即**可用命令角只有 90~180°**, 下面所有姿态都必须落在这个区间内。
+ *  【本车】90° = 中位/零点 = 1500us:
+ *      - 0°   = 500us  (一端机械极限)
+ *      - 90°  = 1500us (中位/调零位置)
+ *      - 180° = 2500us (另一端机械极限)
  *
- *  ★ 若实测发现"命令角变大反而向下"(摇臂/舵盘装反), 只需把 DUMP 与 STOW
- *    的角度对调(180 <-> 90), 不要改 servo.c 的脉宽换算。
- *  ★ 下面给的是"姿态标称角", 真实位置等你用 servo_debug 量好再微调;
- *    改完直接重新编译即可, 不用动任何 .c 文件。
+ *  【铲斗机械行程】以 90° 为零位, 向上/向下各 45°:
+ *      - 向下极限(收/安全) = 45°
+ *      - 挖取              = 65°  (待实测微调)
+ *      - 水平中位(运输)    = 90°
+ *      - 向上极限(倾倒)    = 135°
+ *  下面所有姿态都是**绝对物理角**, 必须落在 0~180°。
+ *
+ *  ★ 若实测发现"角度变大反而向下"(摇臂/舵盘装反), 只需把 DUMP 与 STOW
+ *    对调, 不要改 bucket.c 的脉宽换算。
+ *  ★ 姿态标称角等 servo_debug/实车量好后再微调, 改完重新编译即可。
  *============================================================================*/
-#define BUCKET_ANG_STOW          90      /* 收/安全位: 向下 45°(向下极限) */
-#define BUCKET_ANG_SCOOP         110     /* 挖取: 中位偏下(待 servo_debug 校准) */
-#define BUCKET_ANG_CARRY         135     /* 运输: 水平中位 0° */
-#define BUCKET_ANG_DUMP          180     /* 倾倒: 向上 45°(向上极限) */
+#define BUCKET_SERVO_DEG         180     /* 舵机行程: 180° */
+#define BUCKET_ANGLE_MAX         BUCKET_SERVO_DEG
+#define BUCKET_ANG_STOW          45      /* 收/安全位: 向下 45°(向下极限) */
+#define BUCKET_ANG_SCOOP         65      /* 挖取: 中位偏下(待校准) */
+#define BUCKET_ANG_CARRY         90      /* 运输: 水平中位 = 零点 */
+#define BUCKET_ANG_DUMP          135     /* 倾倒: 向上 45°(向上极限) */
 #define BUCKET_MOVE_MS           400U     /* 舵机无反馈, 固定等待判到位 */
 
-/* 调零角度: 270° 舵机的行程中点(水平中位), 135° = 1500us。
+/* 舵机机械方向: 1 = 输出角度取反(0°<->180°), 用于摇臂/舵盘装反的实车。
+ * 只影响输出脉宽, Bucket_GetAngle() 仍返回逻辑角度, 不改变姿态表数值。 */
+#define BUCKET_DIR_INVERT        1
+
+/* 调零角度: 180° 舵机的行程中点, 90° = 1500us。
  * 装摇臂/调零时让舵机停在这里, 机械位置装好后再改回正式角度。 */
-#define BUCKET_ANG_ZERO          135
+#define BUCKET_ANG_ZERO          90
 /* 舵机启动前的保持角 */
 #define BUCKET_ANG_SAFE          BUCKET_ANG_STOW
 
 /* 上电时 Bucket_Init() 立即输出的角度(之后一直保持, 等 Arm):
- *   调零阶段 -> BUCKET_ANG_ZERO (135°)
+ *   调零阶段 -> BUCKET_ANG_ZERO (90°)
  *   正式固件 -> BUCKET_ANG_SAFE (上电就回到安全位)
  * 二选一, 另一行注释掉即可。 */
 #define BUCKET_ANG_INIT          BUCKET_ANG_ZERO
@@ -337,21 +357,24 @@ _Static_assert(LIFT_H_LEVEL2 > MID_PLATFORM_TOP_MM,
                "app_config.h: LIFT_H_LEVEL2 必须高于中间平台台面");
 #endif
 
-/* 舵机角度必须落在 0~270 内(整型宏, 可用 #if) */
-#if (BUCKET_ANG_STOW < 0) || (BUCKET_ANG_STOW > 270)
-#error "app_config.h: BUCKET_ANG_STOW 超出 0~270"
+/* 舵机角度必须落在 0~BUCKET_ANGLE_MAX 内(整型宏, 可用 #if) */
+#if (BUCKET_ANGLE_MAX <= 0)
+#error "app_config.h: BUCKET_ANGLE_MAX 必须 > 0"
 #endif
-#if (BUCKET_ANG_SCOOP < 0) || (BUCKET_ANG_SCOOP > 270)
-#error "app_config.h: BUCKET_ANG_SCOOP 超出 0~270"
+#if (BUCKET_ANG_STOW < 0) || (BUCKET_ANG_STOW > BUCKET_ANGLE_MAX)
+#error "app_config.h: BUCKET_ANG_STOW 超出舵机行程"
 #endif
-#if (BUCKET_ANG_CARRY < 0) || (BUCKET_ANG_CARRY > 270)
-#error "app_config.h: BUCKET_ANG_CARRY 超出 0~270"
+#if (BUCKET_ANG_SCOOP < 0) || (BUCKET_ANG_SCOOP > BUCKET_ANGLE_MAX)
+#error "app_config.h: BUCKET_ANG_SCOOP 超出舵机行程"
 #endif
-#if (BUCKET_ANG_DUMP < 0) || (BUCKET_ANG_DUMP > 270)
-#error "app_config.h: BUCKET_ANG_DUMP 超出 0~270"
+#if (BUCKET_ANG_CARRY < 0) || (BUCKET_ANG_CARRY > BUCKET_ANGLE_MAX)
+#error "app_config.h: BUCKET_ANG_CARRY 超出舵机行程"
 #endif
-#if (BUCKET_ANG_INIT < 0) || (BUCKET_ANG_INIT > 270)
-#error "app_config.h: BUCKET_ANG_INIT 超出 0~270"
+#if (BUCKET_ANG_DUMP < 0) || (BUCKET_ANG_DUMP > BUCKET_ANGLE_MAX)
+#error "app_config.h: BUCKET_ANG_DUMP 超出舵机行程"
+#endif
+#if (BUCKET_ANG_INIT < 0) || (BUCKET_ANG_INIT > BUCKET_ANGLE_MAX)
+#error "app_config.h: BUCKET_ANG_INIT 超出舵机行程"
 #endif
 
 #ifdef __cplusplus

@@ -14,6 +14,7 @@
 #define CHASSIS_MOTOR_NUM   4
 #define AT8236_MOTOR_NUM    4
 #define CHASSIS_WHEEL_MAP   { 3U, 2U, 0U, 1U }
+#define CHASSIS_INVERT_MASK 0x04U
 
 /* ---- HAL ---- */
 uint32_t HAL_GetTick(void);
@@ -45,6 +46,14 @@ typedef struct Chassis_Object
     uint8_t enabled;
 } Chassis_Object;
 void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled);
+void Chassis_SetLimits(Chassis_Object *chassis, float max_linear_mmps,
+                       float max_angular_dps);
+uint8_t Chassis_BrakeAndCoast(Chassis_Object *chassis);
+
+/* 镜像 app_config.h 中定距/转向用到的编译期常量 */
+#define CHASSIS_ACC_DPS2        360.0f
+#define CHASSIS_ANG_TOL_DEG     1.5f
+#define HEADING_HOLD_MAX_DPS    30.0f
 uint8_t AT8236_HasFreshTotals(const AT8236_Object *dev, uint32_t now, uint32_t timeout);
 const Chassis_Object *App_GetChassis(void);
 uint8_t UART_Port_TxBusy(UART_PortObject *port);
@@ -69,6 +78,11 @@ typedef struct { float target; float achieved; } ChassisMotionReport_t;
 void    ChassisMotion_GetReport(ChassisMotionReport_t *out);
 uint8_t ChassisMotion_MoveStraight(float dist_mm, float v_mms, uint32_t timeout_ms);
 uint8_t ChassisMotion_Turn(float angle_deg, float w_dps, uint32_t timeout_ms);
+void    ChassisMotion_SetStraightTuning(float v_max_mms, float acc_mmps2,
+                                        float pos_tol_mm, float lag_s);
+void    ChassisMotion_SetTurnTuning(float w_max_dps, float acc_dps2,
+                                    float ang_tol_deg);
+void    ChassisMotion_SetHeadingTuning(float kp, float kd, float max_dps);
 
 /* DC_MotorId_e 的最小替身: id <= DC_MOTOR_RR 表示整组底盘 */
 #define DC_MOTOR_FL   0

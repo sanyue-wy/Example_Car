@@ -1022,7 +1022,8 @@ int main(void)
         g_stub_motion_state = CMOTION_IDLE;
         assert(app->on_motor_ctrl(0u, 1u, 50.0f, 0u) == BTDBG_OK);
         assert(PortExampleCar_SingleWheelActive() && g_stub_chassis.external_control);
-        assert(g_stub_motor_targets[3] == -50);
+        /* mask 0x04: 逻辑 FL(M4) 不取反, 正目标 -> +50 */
+        assert(g_stub_motor_targets[3] == 50);
         sends = g_stub_motor_send_calls;
         g_stub_tick += 49u;
         PortExampleCar_Run(g_stub_tick);
@@ -1035,7 +1036,7 @@ int main(void)
         sends++;
         g_stub_motor_result = 0u;
         PortExampleCar_Run(++g_stub_tick);
-        assert(g_stub_motor_send_calls == ++sends && g_stub_motor_targets[3] == -50);
+        assert(g_stub_motor_send_calls == ++sends && g_stub_motor_targets[3] == 50);
         assert(g_stub_motor_targets[2] == 0);
         PortExampleCar_GetLastMotorCmd(&id, &mode, &target);
         assert(id == 0u && mode == 1u && target == 50.0f);

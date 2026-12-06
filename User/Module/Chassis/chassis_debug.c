@@ -27,16 +27,16 @@
       - 某一路反向: 对应位写进 chassis cfg.invert_mask(bit0=左前 ... bit3=右后);
       - 左右差速相反: 先核对 chassis_map.h 的映射(左前/左后是否真的在左侧);
       - 航向角符号相反: 通常是左右轮接反或 invert_mask 配反;
-   3. 里程计依赖 $mline=11、$mphase=103、$wdiameter=67 与实际轮径/轮距,
-      本自检会写入 67mm, 装车后请实测修改 ATD_WHEEL_MM / ATD_TRACK_MM;
+   3. 里程计依赖 $mline=11、$mphase=90、$wdiameter=80 与实际轮径/轮距,
+      本自检会写入 80mm, 装车后请实测修改 CD_WHEEL_MM / CD_TRACK_MM;
    4. 无 float printf(newlib-nano), 本文件所有浮点按四舍五入成整数打印。 */
 
 /* ---- 硬件/机械参数(装车实测后修改) ------------------------------------- */
 #define CD_UART           (&huart2)
 #define CD_NAME           "AT8236"
-#define CD_TRACK_MM       234.0f   /* 左右轮中心距 */
-#define CD_WHEEL_MM       60.0f    /* 轮径 */
-#define CD_COUNTS_REV     4532U    /* 11 线 × 4 倍频 × 103 减速比 */
+#define CD_TRACK_MM       249.5f   /* 左右轮中心距(车头边实测) */
+#define CD_WHEEL_MM       80.0f    /* 轮径 */
+#define CD_COUNTS_REV     3960U    /* 11 线 × 4 倍频 × 90 减速比 */
 #define CD_INVERT_MASK    0x00U    /* 逐轮换向, bit0=左前 ... bit3=右后 */
 
 /* ---- 测试参数 ----------------------------------------------------------- */

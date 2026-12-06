@@ -23,9 +23,9 @@
      收尾: 关上报 + 滑行停车 + 汇总
    每项 [PASS]/[FAIL], 只跑一轮, 不复位重跑。
 
-   底盘电机 JGA25-370-103K(2026-12-05 用户确认规格, 不混用CGM表):
-   - 编码器11线, 减速比103, 四倍频后输出轴一圈11×4×103 = 4532计数;
-   - JGA表空载60rpm、额定46rpm, 60mm轮理论约188/145mm/s;
+   底盘电机(2026-12-05 用户确认规格, 不套用其它减速比档位资料):
+   - 编码器11线 AB 双相, 减速比90, 四倍频后输出轴一圈11×4×90 = 3960计数;
+   - 80mm轮, 空载/额定转速以实测为准;
      下列旧版150mm/s自检不是已验证安全测试, 闭环故障排除前禁止运行本层;
    - 资料明确"禁止堵转或瞬间负载反转", 所以正反转之间必须滑行;
    - 速度闭环依赖 $mline/$mphase/$wdiameter 配置正确, 否则轮子会飞车或
@@ -66,8 +66,8 @@ typedef enum
   ATD_ST_INIT_FAIL = 0, /* Init 失败, 不动作 */
   ATD_ST_CFG_TYPE,      /* $mtype:2# */
   ATD_ST_CFG_LINE,      /* $mline:11# */
-  ATD_ST_CFG_RATIO,     /* $mphase:103# */
-  ATD_ST_CFG_DIA,       /* $wdiameter:67.000# */
+  ATD_ST_CFG_RATIO,     /* $mphase:90# */
+  ATD_ST_CFG_DIA,       /* $wdiameter:80.000# */
   ATD_ST_CFG_DEAD,      /* $deadzone:1600# */
   ATD_ST_CFG_VERIFY,    /* 等 5 条配置回显 */
   ATD_ST_UP_TOTAL,      /* $upload:1,0,0# */
