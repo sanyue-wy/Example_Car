@@ -167,6 +167,18 @@ endif()
 if(BTDBG_BENCH_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
 endif()
+# 舵机自动调零镜像: 上电输出 135° 调零位并保持(舵机会动!).
+if(BTDBG_SERVO_ZERO_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE servo_zero_debug=1)
+endif()
+# Car4 自动动作序列镜像: 前进550mm -> 铲斗下30 -> 上60 -> 左转90 -> 前进1400mm
+# (上电自动执行, 车会跑、铲斗会动!).
+if(BTDBG_CAR4_SEQ_DEBUG)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE car4_seq_debug=1)
+endif()
+if(APP_CAR4)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE APP_CAR4=1)
+endif()
 # One-shot M1 closed-loop probe: physical PB12 arm, -50mm/s for at most 250ms.
 if(BTDBG_SINGLE_MOTOR_SAFE_PROBE)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE

@@ -77,8 +77,10 @@ void Bucket_Init(void)
         return;
     }
 
+#if !APP_CAR4
     /* 先写上电初始角度(默认 BUCKET_ANG_ZERO 调零位), 保持舵机不抖 */
     Bucket_WriteAngle((uint16_t)BUCKET_ANG_INIT);
+#endif
     s_inited = 1U;
 
 #if (BUCKET_SAFE_OUTPUT_AT_INIT == 0)
@@ -114,8 +116,25 @@ void Bucket_Disarm(void)
 uint8_t Bucket_SetAngle(uint16_t deg)
 {
     if (s_inited == 0U) { return 2U; }
-    if (s_armed == 0U)  { return 1U; }
     if (deg > 270U)     { return 2U; }
+    if (s_armed == 0U)
+    {
+#if APP_CAR4
+        /* 首次指令直接输出目标角度，避免先扫到默认姿态。 */
+        Bucket_WriteAngle(deg);
+        /* 定时器停止时，先装载预置比较值再开启输出。 */
+        BUCKET_SERVO_TIM->Instance->EGR = TIM_EGR_UG;
+        if (HAL_TIM_PWM_Start(BUCKET_SERVO_TIM, BUCKET_SERVO_CHANNEL) != HAL_OK)
+        {
+            return 2U;
+        }
+        s_pose = BUCKET_POSE_NUM;
+        s_armed = 1U;
+        return 0U;
+#else
+        return 1U;
+#endif
+    }
 
     s_pose          = (BucketPose_e)BUCKET_POSE_NUM;  /* 非姿态表角度 */
     s_angle_from    = s_angle_now;

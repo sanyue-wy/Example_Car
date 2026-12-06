@@ -40,7 +40,7 @@ typedef enum
  *         App_Init 阶段电机/舵机不得"执行功能", 但舵机保持在固定角度不视为功能动作;
  *         若校内规则更严格, 把 BUCKET_SAFE_OUTPUT_AT_INIT 置 0 并让舵机上电即断开。
  */
-#define BUCKET_SAFE_OUTPUT_AT_INIT   1
+#define BUCKET_SAFE_OUTPUT_AT_INIT   (!APP_CAR4)
 
 void Bucket_Init(void);
 

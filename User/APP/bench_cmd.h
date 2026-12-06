@@ -10,8 +10,10 @@
  *              M<ch> [ms] [mmps] 单通道短脉冲, ch=1..4, 默认 200ms / 50mm/s
  *              D [mm] [mmps]     整车定距, 默认 100mm / 50mm/s
  *
- *          所有数值都有台架护栏, 超限直接判为非法命令, 不会"就近取整"后执行:
- *              脉冲时长 1..1000 ms, 速度 |mmps| 1..100, 定距 |mm| 1..300
+ *          Bench: 脉冲时长 1..1000 ms, 速度 |mmps| 1..100, 定距 |mm| 1..300。
+ *          Car4: A <0..270> 设置舵机角度; W [mm] [mmps] 边走边摆
+ *                (定距同时舵机以 135° 为中位 ±30° 往返, 默认 200mm / 100mm/s);
+ *                禁用 M; 定距 |mm| 10..1000, 速度 30..100 mm/s。
  *
  * @note    解析器只做语法与范围判定。是否允许执行(例如正在运动时只接受 X)
  *          由调用方决定, 这里不保存任何状态。
@@ -30,9 +32,22 @@ extern "C" {
 #define BENCH_CMD_MS_MAX     1000U
 #define BENCH_CMD_MMPS_MAX     100
 #define BENCH_CMD_MM_MAX       300
+#if defined(APP_CAR4) && APP_CAR4
+#define BENCH_CMD_DIST_MM_MIN       10
+#define BENCH_CMD_DIST_MM_MAX     1000
+#define BENCH_CMD_DIST_MMPS_MIN     30
+#else
+#define BENCH_CMD_DIST_MM_MIN        1
+#define BENCH_CMD_DIST_MM_MAX     BENCH_CMD_MM_MAX
+#define BENCH_CMD_DIST_MMPS_MIN      1
+#endif
 #define BENCH_CMD_DEF_MS       200U
 #define BENCH_CMD_DEF_MMPS      50
 #define BENCH_CMD_DEF_MM       100
+
+/* Car4 "边走边摆" 默认: 前进 200mm(20cm), 100mm/s */
+#define BENCH_CMD_WAVE_MM       200
+#define BENCH_CMD_WAVE_MMPS     100
 
 typedef enum
 {
@@ -43,7 +58,9 @@ typedef enum
     BC_CMD_STOP,
     BC_CMD_RESET,
     BC_CMD_MOTOR,
-    BC_CMD_DISTANCE
+    BC_CMD_DISTANCE,
+    BC_CMD_SERVO,
+    BC_CMD_WAVE       /* Car4: 定距 + 舵机 ±30° 摆动 */
 } BenchCmdType;
 
 typedef struct
@@ -53,6 +70,7 @@ typedef struct
     int16_t      speed_mmps;  /* 可负: 负号就是反向 */
     uint16_t     duration_ms;
     int32_t      distance_mm; /* 可负: 负号就是后退 */
+    uint16_t     angle_deg;   /* Car4 舵机: 0..270 */
 } BenchCmd;
 
 /**

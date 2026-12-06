@@ -27,6 +27,35 @@ int main(void)
     assert(parse("X").type == BC_CMD_STOP);
     assert(parse("r").type == BC_CMD_RESET);
 
+#if defined(APP_CAR4) && APP_CAR4
+    assert(parse("M1").type == BC_CMD_INVALID);
+    c = parse(" a 135 ");
+    assert(c.type == BC_CMD_SERVO && c.angle_deg == 135U);
+    assert(parse("A 0").type == BC_CMD_SERVO);
+    c = parse("A 270");
+    assert(c.type == BC_CMD_SERVO && c.angle_deg == 270U);
+    assert(parse("A").type == BC_CMD_INVALID);
+    assert(parse("A -1").type == BC_CMD_INVALID);
+    assert(parse("A 271").type == BC_CMD_INVALID);
+    assert(parse("A 90 2").type == BC_CMD_INVALID);
+
+    /* W: 边走边摆, 默认 200mm / 100mm/s */
+    c = parse("W");
+    assert(c.type == BC_CMD_WAVE);
+    assert(c.distance_mm == BENCH_CMD_WAVE_MM);
+    assert(c.speed_mmps == BENCH_CMD_WAVE_MMPS);
+    c = parse("w 150 60");
+    assert(c.type == BC_CMD_WAVE && c.distance_mm == 150 && c.speed_mmps == 60);
+    c = parse("W -200 50");
+    assert(c.type == BC_CMD_WAVE && c.distance_mm == -200);
+    assert(parse("W 9").type == BC_CMD_INVALID);
+    assert(parse("W 1001").type == BC_CMD_INVALID);
+    assert(parse("W 200 29").type == BC_CMD_INVALID);
+    assert(parse("W 200 101").type == BC_CMD_INVALID);
+    assert(parse("W 200 50 1").type == BC_CMD_INVALID);
+#else
+    assert(parse("A 135").type == BC_CMD_INVALID);
+    assert(parse("W").type == BC_CMD_INVALID);
     /* 单通道脉冲: 默认值、显式参数、负速度 */
     c = parse("M1");
     assert(c.type == BC_CMD_MOTOR && c.channel == 0U);
@@ -49,6 +78,7 @@ int main(void)
     assert(parse("M1 200 101").type == BC_CMD_INVALID);
     assert(parse("M1 200 -101").type == BC_CMD_INVALID);
     assert(parse("M1 200 50 extra").type == BC_CMD_INVALID);
+#endif
 
     /* 整车定距: 默认值、后退、越界 */
     c = parse("D");
@@ -60,8 +90,20 @@ int main(void)
     assert(c.type == BC_CMD_DISTANCE && c.distance_mm == -50 && c.speed_mmps == 30);
 
     assert(parse("D 0").type == BC_CMD_INVALID);
+#if defined(APP_CAR4) && APP_CAR4
+    c = parse("D 1000 100");
+    assert(c.type == BC_CMD_DISTANCE && c.distance_mm == 1000 && c.speed_mmps == 100);
+    assert(parse("D -1000").type == BC_CMD_DISTANCE);
+    assert(parse("D 1001").type == BC_CMD_INVALID);
+    assert(parse("D -1001").type == BC_CMD_INVALID);
+    assert(parse("D 9").type == BC_CMD_INVALID);
+    assert(parse("D 10").type == BC_CMD_DISTANCE);
+    assert(parse("D 200 29").type == BC_CMD_INVALID);
+    assert(parse("D 200 -50").type == BC_CMD_INVALID);
+#else
     assert(parse("D 301").type == BC_CMD_INVALID);
     assert(parse("D -301").type == BC_CMD_INVALID);
+#endif
     assert(parse("D 100 0").type == BC_CMD_INVALID);
     assert(parse("D 100 101").type == BC_CMD_INVALID);
 

@@ -49,6 +49,10 @@ static float    s_pose_ofs_yaw;
 
 static uint32_t s_start_ms;
 static uint32_t s_timeout_ms = CMOTION_DEFAULT_TMO;
+#if APP_CAR4
+static uint32_t s_last_progress_ms;
+static float    s_last_progress_mm;
+#endif
 
 static ChassisMotionReport_t s_report;
 
@@ -105,6 +109,10 @@ static void CMotion_Begin(ChassisMotion_e action, float target, float speed,
     s_start_yaw   = yaw;
     s_progress    = 0.0f;
     s_start_ms    = HAL_GetTick();
+#if APP_CAR4
+    s_last_progress_ms = s_start_ms;
+    s_last_progress_mm = 0.0f;
+#endif
 
     s_timeout_ms  = (timeout_ms == 0U) ?
                     CMotion_EstimateTimeout(CMotion_Abs(target), CMotion_Abs(speed)) :

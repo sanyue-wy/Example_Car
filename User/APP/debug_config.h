@@ -17,6 +17,7 @@
  *            3. motor_open_debug  AT8236 四轮 +-200mm/s 正反转(车架空!)
  *            4. motor_pid_debug   AT8236 速度阶跃, 串口看超调/稳态误差(车架空!)
  *            5. servo_debug       铲斗输出 135° 调零位并保持(舵机会动!)
+ *           5a. servo_zero_debug 上电自动输出 135° 调零位并保持(舵机会动!)
  *            6. lift_debug        回零 + 0->30mm->27mm, 打印到位误差(丝杆会动!)
  *            7. chassis_debug     直行 1000mm / 原地转 90deg x4, 打印终点误差(车会跑!)
  *            8. script_debug      单段动作脚本试跑(启动键触发, 车会跑!)
@@ -50,6 +51,12 @@
 #endif
 #ifndef servo_debug
 #define servo_debug         0  /* 5. 铲斗输出 135° 调零位并保持, 舵机会动! */
+#endif
+#ifndef servo_zero_debug
+#define servo_zero_debug    0  /* 5a. 上电自动输出 135° 调零位并保持, 舵机会动! */
+#endif
+#ifndef car4_seq_debug
+#define car4_seq_debug      0  /* Car4 自动动作序列镜像: 车会跑, 铲斗会动! */
 #endif
 #ifndef lift_debug
 #define lift_debug          0   /* 6. 升降回零/位置闭环, 丝杆会动! */
@@ -142,7 +149,8 @@
                           chassis_debug + chassis_20cm_debug + chassis_dist_debug + \
                           bench_debug + encoder_dir_debug + \
                           wheel_probe_debug + speed_dir_debug + script_debug + \
-                          single_motor_debug + test_4_debug)
+                          single_motor_debug + test_4_debug + \
+                          servo_zero_debug + car4_seq_debug)
 
 #if DEBUG_LAYER_SUM > 1
 #error "debug_config.h: 一次只能打开一个分层检测层"
@@ -181,12 +189,23 @@
 #if ((chassis_20cm_debug == 1) || (chassis_dist_debug == 1) || \
      (bench_debug == 1) || \
      (encoder_dir_debug == 1) || (wheel_probe_debug == 1) || \
-     (speed_dir_debug == 1)) && (DEBUG_VISION_ENABLE == 1)
+     (speed_dir_debug == 1) || (servo_zero_debug == 1) || \
+     (car4_seq_debug == 1)) && \
+    (DEBUG_VISION_ENABLE == 1)
 #error "debug_config.h: ASCII debug layers require DEBUG_VISION_ENABLE=0"
 #endif
 
+/* Car4 只允许"台架控制台""舵机自动调零""自动动作序列"三种 ASCII 镜像, 且不得带升降探针 */
+#if APP_CAR4 && (((bench_debug != 1) && (servo_zero_debug != 1) && \
+                  (car4_seq_debug != 1)) || \
+                 (RUN_MODE != RUN_DEBUG) || \
+                 (defined(BTDBG_ENC_PROBE) && (BTDBG_ENC_PROBE != 0)))
+#error "Car4 requires the ASCII bench console, servo zero-up or sequence image"
+#endif
+
 /* 整车定距会真的开动: 禁止与写板参数/恢复出厂同时编进来 */
-#if ((chassis_dist_debug == 1) || (bench_debug == 1)) && \
+#if ((chassis_dist_debug == 1) || (bench_debug == 1) || \
+     (car4_seq_debug == 1)) && \
     ((defined(BTDBG_BOARD_PROVISION) && (BTDBG_BOARD_PROVISION != 0)) || \
      (defined(BTDBG_BOARD_RESET) && (BTDBG_BOARD_RESET != 0)))
 #error "bench motion layers forbid board provisioning and factory reset"

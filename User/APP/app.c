@@ -760,10 +760,11 @@ void App_InitDrivers(void)
         }
     }
 
-    /* ---- 3. 升降 + 铲斗 + 执行器抽象 ---- */
+#if !APP_CAR4
     (void)Lift_Init();
+#endif
     Bucket_Init();
-
+#if !APP_CAR4
     DC_Motor_Bind(&s_chassis, Lift_GetObject());
     DC_Motor_Init();
 
@@ -818,6 +819,7 @@ void App_InitDrivers(void)
         }
     }
 #endif
+#endif /* !APP_CAR4 */
 }
 
 void App_Init(void)

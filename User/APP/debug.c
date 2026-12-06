@@ -109,7 +109,8 @@ static void debug_alive_tick(uint32_t now_ms)
     (chassis_debug == 1)    || (chassis_20cm_debug == 1) || \
     (chassis_dist_debug == 1) || (bench_debug == 1) || \
     (script_debug == 1)    || \
-    (test_4_debug == 1)     || (DEBUG_VISION_ENABLE == 1)
+    (test_4_debug == 1)     || (car4_seq_debug == 1) || \
+    (DEBUG_VISION_ENABLE == 1)
 /* 可视化通道(0x32 轮速 / 0x34 底盘动作)同样要靠 Chassis_Task + ChassisMotion_Tick
  * 推进, 否则指令被接受、状态机也建好了, 但轮子不会动. */
 #define DBG_NEED_CHASSIS_TICK  1
@@ -290,21 +291,30 @@ static void Debug_Run(uint32_t now)
  *      S 状态   E 编码器观察   X 立即停车   R 复位
  *      M<ch> [ms] [mmps]  单通道短脉冲(默认 200ms / 50mm/s)
  *      D [mm] [mmps]      整车定距(默认 100mm / 50mm/s)
- *   运动期间收到任何串口字节 = 立即零 PWM 停车; 所有动作都有硬性上限。
+ *   Car4 改用 A <角度> 控制舵机，禁用单轮脉冲；
+ *      W [mm] [mmps]      边走边摆(默认 200mm / 100mm/s, 舵机 135°±30°)。
+ *   底盘运动中收到非换行输入即零 PWM 停车，所有动作都有超时限制。
  *============================================================================*/
 #elif (bench_debug == 1)
 
 #define BENCH_LINE_MAX        24U
 #define BENCH_WATCH_MS       250U
+#if APP_CAR4
+#define BENCH_FEEDBACK_MAX_MS 500U
+/* W: 舵机以 BUCKET_ANG_ZERO 为中位上下各摆 30° */
+#define BENCH_WAVE_DEG        30U
+#else
 #define BENCH_FEEDBACK_MAX_MS 1500U
 #define BENCH_DIST_TIMEOUT_MS 8000U
+#endif
 
 typedef enum
 {
     BENCH_IDLE = 0,
     BENCH_ENCODER,
     BENCH_MOTOR,
-    BENCH_DIST
+    BENCH_DIST,
+    BENCH_WAVE
 } BenchState;
 
 static struct
@@ -312,8 +322,8 @@ static struct
     volatile char    line[BENCH_LINE_MAX];
     volatile uint8_t len;
     volatile uint8_t line_ready;
-    volatile uint8_t overflow;
-    volatile uint8_t busy;       /* 有动作在跑: 收到任何字节就停车 */
+    volatile uint8_t discard_line;
+    volatile uint8_t busy;       /* 底盘在跑: 收到非换行输入就停车 */
     volatile uint8_t stop_req;
     char             cmd[BENCH_LINE_MAX];
     uint8_t          cmd_len;
@@ -322,10 +332,11 @@ static struct
 static BenchState s_bc_state;
 static uint32_t   s_bc_next_ms;
 static uint32_t   s_bc_deadline_ms;
-static uint8_t    s_bc_channel;
-static int16_t    s_bc_speed;
 static int32_t    s_bc_base[AT8236_MOTOR_NUM];
-static int32_t    s_bc_target_mm;
+#if APP_CAR4
+static uint8_t    s_bc_wave_up;          /* 1 = 下一目标向上(+30°) */
+static uint8_t    s_bc_wave_centering;   /* 1 = 底盘已停, 正在回中位 */
+#endif
 
 static void bench_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
 {
@@ -335,37 +346,38 @@ static void bench_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
         s_bc.stop_req = 1U;
         return;
     }
-    /* 运动中任何输入都当作急停, 不再解析内容 */
-    if (s_bc.busy != 0U)
-    {
-        s_bc.stop_req = 1U;
-        return;
-    }
-
     for (uint16_t i = 0U; i < size; ++i)
     {
         char c = (char)data[i];
-        if ((c == '\r') || (c == '\n'))
+        uint8_t eol = (c == '\r') || (c == '\n');
+
+        if (s_bc.busy != 0U)
         {
-            if ((s_bc.len > 0U) && (s_bc.line_ready == 0U))
+            if (!eol) { s_bc.stop_req = 1U; }
+            s_bc.discard_line = !eol;
+            continue;
+        }
+        if (eol)
+        {
+            if (!s_bc.discard_line && (s_bc.len > 0U) && !s_bc.line_ready)
             {
                 uint8_t n = s_bc.len;
                 for (uint8_t k = 0U; k < n; ++k) { s_bc.cmd[k] = s_bc.line[k]; }
-                s_bc.cmd[n] = '\0';
                 s_bc.cmd_len = n;
                 s_bc.line_ready = 1U;
             }
+            s_bc.discard_line = 0U;
             s_bc.len = 0U;
         }
-        else if (s_bc.len < (BENCH_LINE_MAX - 1U))
+        else if (s_bc.line_ready || s_bc.len == BENCH_LINE_MAX)
         {
-            s_bc.line[s_bc.len] = c;
-            s_bc.len = (uint8_t)(s_bc.len + 1U);
+            /* 待处理命令后有额外输入，取消整批；过长行丢弃到换行。 */
+            if (s_bc.line_ready) { s_bc.stop_req = 1U; }
+            s_bc.discard_line = 1U;
         }
-        else
+        else if (!s_bc.discard_line)
         {
-            s_bc.overflow = 1U;
-            s_bc.len = 0U;
+            s_bc.line[s_bc.len++] = c;
         }
     }
 }
@@ -402,7 +414,13 @@ static void bench_stop(void)
     AT8236_Object *bd = App_GetBoard();
     Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
 
-    if (ch != NULL) { ChassisMotion_Hold(); }
+    if (ch != NULL)
+    {
+        ChassisMotion_Hold();
+#if APP_CAR4
+        Chassis_SetEnabled(ch, 0U);
+#endif
+    }
     if (bd != NULL) { (void)AT8236_Coast(bd); }
     s_bc.busy = 0U;
     s_bc_state = BENCH_IDLE;
@@ -444,6 +462,7 @@ static void bench_print_status(uint32_t now)
         (unsigned long)bd->stats.tx_busy);
 }
 
+#if !APP_CAR4
 static void bench_motor_start(const BenchCmd *cmd, uint32_t now)
 {
     AT8236_Object *bd = App_GetBoard();
@@ -461,8 +480,6 @@ static void bench_motor_start(const BenchCmd *cmd, uint32_t now)
         DBG("[bench] [FAIL] 指令忙, 未下发\r\n");
         return;
     }
-    s_bc_channel = cmd->channel;
-    s_bc_speed = cmd->speed_mmps;
     s_bc_deadline_ms = now + cmd->duration_ms;
     s_bc_state = BENCH_MOTOR;
     s_bc.busy = 1U;
@@ -470,10 +487,19 @@ static void bench_motor_start(const BenchCmd *cmd, uint32_t now)
         (unsigned)(cmd->channel + 1U), (int)cmd->speed_mmps,
         (unsigned)cmd->duration_ms);
 }
+#endif
 
 static void bench_dist_start(const BenchCmd *cmd, uint32_t now)
 {
     Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    int16_t speed = (cmd->speed_mmps < 0) ? -cmd->speed_mmps : cmd->speed_mmps;
+#if APP_CAR4
+    uint32_t distance = (uint32_t)((cmd->distance_mm < 0) ?
+                                   -cmd->distance_mm : cmd->distance_mm);
+    uint32_t timeout_ms = 2000U + (2000U * distance) / (uint32_t)speed;
+#else
+    uint32_t timeout_ms = BENCH_DIST_TIMEOUT_MS;
+#endif
 
     if ((ch == NULL) || (bench_fresh(now) == 0U))
     {
@@ -481,24 +507,68 @@ static void bench_dist_start(const BenchCmd *cmd, uint32_t now)
         return;
     }
     bench_snapshot(s_bc_base);
+    s_bc.busy = 1U;
+#if APP_CAR4
+    Chassis_SetEnabled(ch, 1U);
+#else
     DC_Motor_Enable(DC_MOTOR_FL, true);
-    if (ChassisMotion_MoveStraight((float)cmd->distance_mm,
-                                   (float)((cmd->speed_mmps < 0) ?
-                                           -cmd->speed_mmps : cmd->speed_mmps),
-                                   BENCH_DIST_TIMEOUT_MS) != 0U)
+#endif
+    if (ChassisMotion_MoveStraight((float)cmd->distance_mm, (float)speed,
+                                   timeout_ms) != 0U)
     {
         DBG("[bench] [FAIL] 定距启动失败\r\n");
         bench_stop();
         return;
     }
-    s_bc_target_mm = cmd->distance_mm;
-    s_bc_deadline_ms = now + BENCH_DIST_TIMEOUT_MS;
+    s_bc_deadline_ms = now + timeout_ms;
     s_bc_state = BENCH_DIST;
-    s_bc.busy = 1U;
-    DBG("[bench] D %ldmm at %ldmm/s\r\n",
-        (long)cmd->distance_mm,
-        (long)((cmd->speed_mmps < 0) ? -cmd->speed_mmps : cmd->speed_mmps));
+    DBG("[bench] D %ldmm at %dmm/s\r\n", (long)cmd->distance_mm, (int)speed);
 }
+
+#if APP_CAR4
+/**
+ * @brief  W: 定距直行的同时, 铲斗以 135° 为中位上下各摆 30° (135→165→105→...)
+ * @note   底盘走完(CMOTION_DONE)后先回中位 135°, 等舵机到位再停车。
+ *         与 D 相同的反馈/超时护栏: 反馈过期或超时立即停车。
+ */
+static void bench_wave_start(const BenchCmd *cmd, uint32_t now)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    int16_t speed = (cmd->speed_mmps < 0) ? -cmd->speed_mmps : cmd->speed_mmps;
+    uint32_t distance = (uint32_t)((cmd->distance_mm < 0) ?
+                                   -cmd->distance_mm : cmd->distance_mm);
+    uint32_t timeout_ms = 2000U + (2000U * distance) / (uint32_t)speed;
+
+    if ((ch == NULL) || (bench_fresh(now) == 0U))
+    {
+        DBG("[bench] [FAIL] 反馈不新鲜, 拒绝动作\r\n");
+        return;
+    }
+
+    bench_snapshot(s_bc_base);
+    s_bc.busy = 1U;
+    Chassis_SetEnabled(ch, 1U);
+    if (ChassisMotion_MoveStraight((float)cmd->distance_mm, (float)speed,
+                                   timeout_ms) != 0U)
+    {
+        DBG("[bench] [FAIL] 摆动测试启动失败\r\n");
+        bench_stop();
+        return;
+    }
+
+    /* 先给中位, 未 Arm 时首帧直接输出中位, 不会扫过 STOW; 再开始向上摆。 */
+    (void)Bucket_SetAngle((uint16_t)BUCKET_ANG_ZERO);
+    (void)Bucket_SetAngle((uint16_t)(BUCKET_ANG_ZERO + BENCH_WAVE_DEG));
+
+    s_bc_wave_up = 1U;
+    s_bc_wave_centering = 0U;
+    s_bc_deadline_ms = now + timeout_ms;
+    s_bc_state = BENCH_WAVE;
+    DBG("[car4] W %ldmm at %dmm/s, bucket %u+/-%udeg\r\n",
+        (long)cmd->distance_mm, (int)speed,
+        (unsigned)BUCKET_ANG_ZERO, (unsigned)BENCH_WAVE_DEG);
+}
+#endif
 
 static void bench_report_delta(const char *tag)
 {
@@ -531,28 +601,56 @@ static void bench_dispatch(const BenchCmd *cmd, uint32_t now)
             break;
 
         case BC_CMD_STOP:
+        case BC_CMD_RESET:
             bench_stop();
+#if APP_CAR4
+            Bucket_Disarm();
+#endif
             DBG("[bench] 已停车(零 PWM)\r\n");
             break;
 
-        case BC_CMD_RESET:
-            bench_stop();
-            s_bc.overflow = 0U;
-            s_bc.stop_req = 0U;
-            DBG("[bench] 已复位到待命\r\n");
+#if APP_CAR4
+        case BC_CMD_SERVO:
+        {
+            uint32_t primask = __get_PRIMASK();
+            __disable_irq();
+            uint8_t result = Bucket_SetAngle(cmd->angle_deg);
+            __set_PRIMASK(primask);
+            if (result == 0U)
+            {
+                DBG("[car4] A %u deg\r\n", (unsigned)cmd->angle_deg);
+            }
+            else
+            {
+                DBG("[car4] [FAIL] servo unavailable\r\n");
+            }
             break;
-
+        }
+#else
         case BC_CMD_MOTOR:
             bench_motor_start(cmd, now);
             break;
+#endif
 
         case BC_CMD_DISTANCE:
             bench_dist_start(cmd, now);
             break;
 
+        case BC_CMD_WAVE:
+#if APP_CAR4
+            bench_wave_start(cmd, now);
+#else
+            DBG("[bench] W 仅 Car4 支持\r\n");
+#endif
+            break;
+
         case BC_CMD_INVALID:
         default:
+#if APP_CAR4
+            DBG("[car4] Invalid. Use D [mm] [mm/s], W [mm] [mm/s], A <0..270>, S, E, X or R\r\n");
+#else
             DBG("[bench] 未知或越界命令; 用法 S E X R M<1-4> [ms] [mmps] D [mm] [mmps]\r\n");
+#endif
             break;
     }
 }
@@ -564,7 +662,7 @@ static void Debug_Init(void)
 
     s_bc.len = 0U;
     s_bc.line_ready = 0U;
-    s_bc.overflow = 0U;
+    s_bc.discard_line = 0U;
     s_bc.busy = 0U;
     s_bc.stop_req = 0U;
     s_bc_state = BENCH_IDLE;
@@ -573,15 +671,21 @@ static void Debug_Init(void)
     uart1_port.on_rx = bench_uart_rx;
     uart1_port.on_error = bench_uart_error;
 
+#if APP_CAR4
+    DBG("[car4] D [mm] [mm/s]; W [mm] [mm/s] 边走边摆; A <0..270>; S/E; X/R\r\n");
+    DBG("[car4] ratio=%u output=%u rpm CPR=%u\r\n",
+        (unsigned)GEAR_RATIO, (unsigned)CHASSIS_OUTPUT_RPM, (unsigned)ENCODER_CPR);
+#endif
     if (bd == NULL || ch == NULL)
     {
-        DBG("[bench] [FAIL] chassis/AT8236 未就绪; 只打印, 不动作\r\n");
+        DBG("[bench] [FAIL] chassis/AT8236 unavailable\r\n");
         return;
     }
     (void)AT8236_Coast(bd);
+#if !APP_CAR4
     DBG("[bench] LAYER OK. S=status E=encoder X=stop R=reset\r\n");
     DBG("[bench] M<1-4> [ms] [mmps] 单通道; D [mm] [mmps] 整车定距\r\n");
-    DBG("[bench] 运动期间任何串口输入 = 立即零 PWM; 反馈过期自动拒绝\r\n");
+#endif
 }
 
 static void Debug_Run(uint32_t now)
@@ -590,31 +694,36 @@ static void Debug_Run(uint32_t now)
 
     if (bd != NULL) { AT8236_Task(bd, now); }
 
-    /* 急停优先: 输入中止 / 缓冲区溢出 / 反馈过期 */
-    if ((s_bc.stop_req != 0U) || (s_bc.overflow != 0U))
-    {
-        if ((s_bc.busy != 0U) || (s_bc_state != BENCH_IDLE))
-        {
-            bench_stop();
-            bench_report_delta("STOP");
-            DBG("[bench] 被输入中止; 零 PWM 持续\r\n");
-        }
-        if (s_bc_state == BENCH_ENCODER) { s_bc_state = BENCH_IDLE; }
-        s_bc.stop_req = 0U;
-        s_bc.overflow = 0U;
-        s_bc.line_ready = 0U;
-        s_bc.cmd_len = 0U;
-    }
+    char line[BENCH_LINE_MAX];
+    uint8_t len = 0U;
+    uint32_t primask = __get_PRIMASK();
 
-    if (s_bc.line_ready != 0U)
+    __disable_irq();
+    uint8_t stop = s_bc.stop_req;
+    s_bc.stop_req = 0U;
+    if (!stop && s_bc.line_ready)
+    {
+        len = s_bc.cmd_len;
+        for (uint8_t i = 0U; i < len; ++i) { line[i] = s_bc.cmd[i]; }
+    }
+    s_bc.line_ready = 0U;
+    __set_PRIMASK(primask);
+
+    if (stop)
+    {
+        bench_stop();
+#if APP_CAR4
+        Bucket_Disarm();
+#endif
+        DBG("[bench] STOP\r\n");
+    }
+    else if (len != 0U)
     {
         BenchCmd cmd;
-        s_bc.line_ready = 0U;
-        if (BenchCmd_Parse(s_bc.cmd, s_bc.cmd_len, &cmd) != 0U)
+        if (BenchCmd_Parse(line, len, &cmd) != 0U)
         {
             bench_dispatch(&cmd, now);
         }
-        s_bc.cmd_len = 0U;
     }
 
     switch (s_bc_state)
@@ -650,6 +759,52 @@ static void Debug_Run(uint32_t now)
             }
             break;
         }
+
+#if APP_CAR4
+        case BENCH_WAVE:
+        {
+            ChassisMotionState_e st = ChassisMotion_GetState();
+
+            if (bench_fresh(now) == 0U)
+            {
+                bench_stop();
+                bench_report_delta("WAVE-FEEDBACK-LOST");
+                DBG("[bench] [FAIL] 反馈过期, 已停车\r\n");
+            }
+            else if (s_bc_wave_centering != 0U)
+            {
+                /* 底盘已停, 等舵机回中位(或窗口超时)后收尾 */
+                if (Bucket_IsDone() ||
+                    ((int32_t)(now - s_bc_deadline_ms) >= 0))
+                {
+                    bench_stop();
+                    bench_report_delta("WAVE-DONE");
+                }
+            }
+            else if ((st == CMOTION_TIMEOUT) || (st == CMOTION_FAULT) ||
+                     ((int32_t)(now - s_bc_deadline_ms) >= 0))
+            {
+                bench_stop();
+                bench_report_delta("WAVE-ABORT");
+                DBG("[bench] [FAIL] 摆动测试超时或故障\r\n");
+            }
+            else if (st == CMOTION_DONE)
+            {
+                /* 先让底盘完全停住, 舵机回中位再结束 */
+                (void)Bucket_SetAngle((uint16_t)BUCKET_ANG_ZERO);
+                s_bc_wave_centering = 1U;
+                s_bc_deadline_ms = now + BUCKET_MOVE_MS + 500U;
+            }
+            else if (Bucket_IsDone())
+            {
+                s_bc_wave_up = (uint8_t)((s_bc_wave_up == 0U) ? 1U : 0U);
+                (void)Bucket_SetAngle((uint16_t)((s_bc_wave_up != 0U) ?
+                        (BUCKET_ANG_ZERO + BENCH_WAVE_DEG) :
+                        (BUCKET_ANG_ZERO - BENCH_WAVE_DEG)));
+            }
+            break;
+        }
+#endif
 
         case BENCH_ENCODER:
             if ((int32_t)(now - s_bc_next_ms) >= 0)
@@ -1532,6 +1687,50 @@ static void Debug_Run(uint32_t now)
     {
         s_zero_reported = 1U;
         DBG("[servo] [PASS] 到位 angle=%u deg\r\n", (unsigned)Bucket_GetAngle());
+    }
+}
+
+/*==============================================================================
+ * 第 5a 层: servo_zero_debug —— 自动调零并保持
+ *   上电后直接把铲斗打到 BUCKET_ANG_ZERO(135°) 并保持, 便于安装摇臂/
+ *   确认舵机行程中点。全程无串口交互, 上电即执行, 不驱动底盘。
+ *============================================================================*/
+#elif (servo_zero_debug == 1)
+
+#define SZ_ZERO_ANG   ((uint16_t)BUCKET_ANG_ZERO)   /* 135°: 1500us */
+
+static uint8_t s_sz_reported;
+
+static void Debug_Init(void)
+{
+    uint8_t ret;
+
+#if !APP_CAR4
+    Bucket_Arm();      /* Car4 由首次 SetAngle 自 Arm, 避免先扫到 STOW(90°) */
+#endif
+    s_sz_reported = 0U;
+    ret = Bucket_SetAngle(SZ_ZERO_ANG);
+    if (ret == 0U)
+    {
+        DBG("[servo-zero] 调零 %u deg (%lu us), 保持不动\r\n",
+            (unsigned)SZ_ZERO_ANG,
+            (unsigned long)(500U + 2000UL * SZ_ZERO_ANG / 270U));
+    }
+    else
+    {
+        DBG("[servo-zero] [FAIL] SetAngle ret=%u\r\n", (unsigned)ret);
+    }
+}
+
+static void Debug_Run(uint32_t now)
+{
+    (void)now;
+
+    if ((s_sz_reported == 0U) && Bucket_IsDone())
+    {
+        s_sz_reported = 1U;
+        DBG("[servo-zero] [PASS] 到位 angle=%u deg, 保持输出\r\n",
+            (unsigned)Bucket_GetAngle());
     }
 }
 
@@ -2958,6 +3157,385 @@ static void Debug_Run(uint32_t now)
 }
 
 /*==============================================================================
+ * Car4 自动动作序列镜像: 上电自动执行(车会跑, 铲斗会动!)
+ *
+ *   1) 前进 550 mm
+ *   2) 铲斗向下 30°: 135° -> 105°
+ *   3) 再向上 60°  : 105° -> 165° (相对中位 135° 向上 30°)
+ *   4) 原地左转 90°(逆时针, ChassisMotion_Turn 正角)
+ *   5) 前进 1400 mm
+ *
+ * 安全设计:
+ *   - 上电先 HOLD; MAll 反馈连续 500ms 新鲜(最多等 5s)后再等 2s 才动;
+ *   - 每步都有超时与反馈新鲜度检查, 任一失败立即停车并打印原因, 不重试;
+ *   - 运动中 USART1 收到任意字符(如 'X')立即停车;
+ *   - 铲斗全程保持输出: 失败停在当前角度, 不 Disarm(避免掉斗).
+ *============================================================================*/
+#elif (car4_seq_debug == 1)
+
+#define C4S_FB_WAIT_MS          5000U
+#define C4S_FB_FRESH_MS          500U
+#define C4S_FB_STABLE_MS         500U
+#define C4S_START_DELAY_MS      2000U
+#define C4S_BUCKET_SETTLE_MS     500U
+#define C4S_BUCKET_TMO_MS       2000U
+
+/* 铲斗角度: 0~270°, 数值越大越"向上"; 中位 BUCKET_ANG_ZERO = 135° */
+#define C4S_ANG_MID   ((uint16_t)BUCKET_ANG_ZERO)                   /* 135 */
+#define C4S_ANG_DOWN  ((uint16_t)(BUCKET_ANG_ZERO - 30))            /* 105: 向下 30 */
+#define C4S_ANG_UP    ((uint16_t)(BUCKET_ANG_ZERO + 30))            /* 165: 从 105 向上 60 */
+
+#define C4S_FWD1_MM             550.0f
+#define C4S_FWD2_MM            1400.0f
+#define C4S_SPEED_MMPS           60.0f
+#define C4S_TURN_DEG             90.0f
+#define C4S_TURN_DPS             45.0f
+
+/* 超时 = 2s 启动余量 + 2 倍理论用时(与 bench 的定距护栏同口径) */
+#define C4S_FWD1_TMO_MS  (2000U + (2000U * 550U) / 60U)     /* ~20.3s */
+#define C4S_TURN_TMO_MS  (2000U + (2000U * 90U) / 45U)      /* 6s */
+#define C4S_FWD2_TMO_MS  (2000U + (2000U * 1400U) / 60U)    /* ~48.7s */
+
+typedef enum
+{
+    C4S_WAIT_FB = 0,   /* 等 MAll 反馈稳定 */
+    C4S_DELAY,         /* 起跑倒计时 */
+    C4S_MID,           /* 铲斗到中位 135° */
+    C4S_FWD1,          /* 前进 550mm */
+    C4S_DOWN,          /* 铲斗向下 30°(105°) */
+    C4S_UP,            /* 铲斗向上 60°(165°) */
+    C4S_TURN,          /* 左转 90° */
+    C4S_FWD2,          /* 前进 1400mm */
+    C4S_DONE,          /* 正常完成 */
+    C4S_FAIL           /* 失败, 已停车 */
+} C4sStep_e;
+
+static struct
+{
+    C4sStep_e step;
+    uint32_t  step_ms;          /* 进入当前步骤的时刻 */
+    uint32_t  wait_start_ms;    /* 等反馈的起点 */
+    uint32_t  stable_since_ms;  /* 反馈连续新鲜的起点; 0 = 尚未稳定 */
+    volatile uint8_t stop_req;  /* USART1 收到任意字符 */
+} s_c4s;
+
+static void c4s_stop(void)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    AT8236_Object  *bd = App_GetBoard();
+
+    ChassisMotion_Hold();
+    if (ch != NULL) { Chassis_SetEnabled(ch, 0U); }
+    if (bd != NULL) { (void)AT8236_Coast(bd); }
+}
+
+static void c4s_fail(const char *why)
+{
+    if ((s_c4s.step == C4S_FAIL) || (s_c4s.step == C4S_DONE)) { return; }
+    c4s_stop();
+    s_c4s.step = C4S_FAIL;
+    DBG("[c4seq] [FAIL] %s | 已停车, 不重试\r\n", why);
+}
+
+static void c4s_uart_rx(UART_PortObject *port, uint8_t *data, uint16_t size)
+{
+    (void)port;
+    (void)data;
+    (void)size;
+    s_c4s.stop_req = 1U;
+}
+
+static uint8_t c4s_start_straight(float mm, float speed, uint32_t tmo_ms)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    AT8236_Object  *bd = App_GetBoard();
+
+    if ((ch == NULL) || (bd == NULL)) { return 1U; }
+    if (AT8236_HasFreshTotals(bd, HAL_GetTick(), C4S_FB_FRESH_MS) == 0U) { return 2U; }
+    Chassis_SetEnabled(ch, 1U);
+    return ChassisMotion_MoveStraight(mm, speed, tmo_ms);
+}
+
+static uint8_t c4s_start_turn(float deg, float dps, uint32_t tmo_ms)
+{
+    Chassis_Object *ch = (Chassis_Object *)App_GetChassis();
+    AT8236_Object  *bd = App_GetBoard();
+
+    if ((ch == NULL) || (bd == NULL)) { return 1U; }
+    if (AT8236_HasFreshTotals(bd, HAL_GetTick(), C4S_FB_FRESH_MS) == 0U) { return 2U; }
+    Chassis_SetEnabled(ch, 1U);
+    return ChassisMotion_Turn(deg, dps, tmo_ms);
+}
+
+static void Debug_Init(void)
+{
+    s_c4s.step            = C4S_WAIT_FB;
+    s_c4s.step_ms         = HAL_GetTick();
+    s_c4s.wait_start_ms   = s_c4s.step_ms;
+    s_c4s.stable_since_ms = 0U;
+    s_c4s.stop_req        = 0U;
+
+    /* 运动途中任意串口输入 = 停车; 本镜像不需要命令. */
+    uart1_port.on_rx = c4s_uart_rx;
+
+    c4s_stop();   /* 上电先 HOLD, 不输出任何轮速 */
+
+    DBG("\r\n[c4seq] Car4 自动序列镜像\r\n");
+    DBG("[c4seq] 前进550mm -> 铲斗下30 -> 上60 -> 左转90 -> 前进1400mm\r\n");
+    DBG("[c4seq] HOLD; 等 MAll 反馈连续 %ums 新鲜(最多 %ums), 再等 %ums 起跑\r\n",
+        (unsigned)C4S_FB_STABLE_MS, (unsigned)C4S_FB_WAIT_MS,
+        (unsigned)C4S_START_DELAY_MS);
+    DBG("[c4seq] 运动中向 USART1 发任意字符立即停车\r\n");
+}
+
+static void Debug_Run(uint32_t now)
+{
+    AT8236_Object *bd;
+    uint8_t        ret;
+
+    if (s_c4s.stop_req != 0U)
+    {
+        c4s_fail("USART1 收到停止字符");
+        return;
+    }
+
+    switch (s_c4s.step)
+    {
+        case C4S_WAIT_FB:
+        {
+            bd = App_GetBoard();
+            if ((bd != NULL) &&
+                (AT8236_HasFreshTotals(bd, now, C4S_FB_FRESH_MS) != 0U))
+            {
+                if (s_c4s.stable_since_ms == 0U)
+                {
+                    s_c4s.stable_since_ms = now + 1U;   /* +1 避免 0 当哨兵 */
+                }
+                else if ((now - s_c4s.stable_since_ms) >= C4S_FB_STABLE_MS)
+                {
+                    DBG("[c4seq] 反馈稳定, %ums 后起跑(铲斗先到中位)\r\n",
+                        (unsigned)C4S_START_DELAY_MS);
+                    s_c4s.step    = C4S_DELAY;
+                    s_c4s.step_ms = now;
+                }
+            }
+            else
+            {
+                s_c4s.stable_since_ms = 0U;
+            }
+
+            if ((now - s_c4s.wait_start_ms) >= C4S_FB_WAIT_MS)
+            {
+                c4s_fail("等 MAll 反馈超时(查 USART2/驱动板供电)");
+            }
+            break;
+        }
+
+        case C4S_DELAY:
+            if ((now - s_c4s.step_ms) >= C4S_START_DELAY_MS)
+            {
+                ret = Bucket_SetAngle(C4S_ANG_MID);
+                if (ret != 0U)
+                {
+                    c4s_fail("铲斗到中位失败");
+                    break;
+                }
+                DBG("[c4seq] 铲斗中位 %u deg\r\n", (unsigned)C4S_ANG_MID);
+                s_c4s.step    = C4S_MID;
+                s_c4s.step_ms = now;
+            }
+            break;
+
+        case C4S_MID:
+            if (Bucket_IsDone() &&
+                ((now - s_c4s.step_ms) >= C4S_BUCKET_SETTLE_MS))
+            {
+                ret = c4s_start_straight(C4S_FWD1_MM, C4S_SPEED_MMPS,
+                                         C4S_FWD1_TMO_MS);
+                if (ret != 0U)
+                {
+                    DBG("[c4seq] MoveStraight ret=%u\r\n", (unsigned)ret);
+                    c4s_fail("前进550mm启动失败");
+                    break;
+                }
+                DBG("[c4seq] 前进 %ldmm @ %ldmm/s\r\n",
+                    (long)C4S_FWD1_MM, (long)C4S_SPEED_MMPS);
+                s_c4s.step    = C4S_FWD1;
+                s_c4s.step_ms = now;
+            }
+            else if ((now - s_c4s.step_ms) >= C4S_BUCKET_TMO_MS)
+            {
+                c4s_fail("铲斗到中位超时");
+            }
+            break;
+
+        case C4S_FWD1:
+            if (AT8236_HasFreshTotals(App_GetBoard(), now, C4S_FB_FRESH_MS) == 0U)
+            {
+                c4s_fail("前进550mm途中反馈过期");
+                break;
+            }
+            if (ChassisMotion_IsDone())
+            {
+                ChassisMotionReport_t rep;
+
+                ChassisMotion_GetReport(&rep);
+                if (ChassisMotion_Succeeded() == false)
+                {
+                    DBG("[c4seq] 550mm 未达成: state=%d target=%ld achieved=%ld"
+                        " err=%ld t=%lums\r\n",
+                        (int)rep.state, (long)rep.target, (long)rep.achieved,
+                        (long)rep.error, (unsigned long)rep.elapsed_ms);
+                    c4s_fail("前进550mm未达成");
+                    break;
+                }
+                DBG("[c4seq] 前进550mm 完成 (%lums)\r\n",
+                    (unsigned long)rep.elapsed_ms);
+
+                ret = Bucket_SetAngle(C4S_ANG_DOWN);
+                if (ret != 0U)
+                {
+                    c4s_fail("铲斗向下失败");
+                    break;
+                }
+                DBG("[c4seq] 铲斗 %u -> %u deg (向下 30)\r\n",
+                    (unsigned)C4S_ANG_MID, (unsigned)C4S_ANG_DOWN);
+                s_c4s.step    = C4S_DOWN;
+                s_c4s.step_ms = now;
+            }
+            else if ((now - s_c4s.step_ms) >= C4S_FWD1_TMO_MS)
+            {
+                c4s_fail("前进550mm超时");
+            }
+            break;
+
+        case C4S_DOWN:
+            if (Bucket_IsDone() &&
+                ((now - s_c4s.step_ms) >= C4S_BUCKET_SETTLE_MS))
+            {
+                ret = Bucket_SetAngle(C4S_ANG_UP);
+                if (ret != 0U)
+                {
+                    c4s_fail("铲斗向上失败");
+                    break;
+                }
+                DBG("[c4seq] 铲斗 %u -> %u deg (向上 60)\r\n",
+                    (unsigned)C4S_ANG_DOWN, (unsigned)C4S_ANG_UP);
+                s_c4s.step    = C4S_UP;
+                s_c4s.step_ms = now;
+            }
+            else if ((now - s_c4s.step_ms) >= C4S_BUCKET_TMO_MS)
+            {
+                c4s_fail("铲斗向下超时");
+            }
+            break;
+
+        case C4S_UP:
+            if (Bucket_IsDone() &&
+                ((now - s_c4s.step_ms) >= C4S_BUCKET_SETTLE_MS))
+            {
+                ret = c4s_start_turn(C4S_TURN_DEG, C4S_TURN_DPS,
+                                     C4S_TURN_TMO_MS);
+                if (ret != 0U)
+                {
+                    DBG("[c4seq] Turn ret=%u\r\n", (unsigned)ret);
+                    c4s_fail("左转90°启动失败");
+                    break;
+                }
+                DBG("[c4seq] 左转 %lddeg @ %lddeg/s\r\n",
+                    (long)C4S_TURN_DEG, (long)C4S_TURN_DPS);
+                s_c4s.step    = C4S_TURN;
+                s_c4s.step_ms = now;
+            }
+            else if ((now - s_c4s.step_ms) >= C4S_BUCKET_TMO_MS)
+            {
+                c4s_fail("铲斗向上超时");
+            }
+            break;
+
+        case C4S_TURN:
+            if (AT8236_HasFreshTotals(App_GetBoard(), now, C4S_FB_FRESH_MS) == 0U)
+            {
+                c4s_fail("左转90°途中反馈过期");
+                break;
+            }
+            if (ChassisMotion_IsDone())
+            {
+                ChassisMotionReport_t rep;
+
+                ChassisMotion_GetReport(&rep);
+                if (ChassisMotion_Succeeded() == false)
+                {
+                    DBG("[c4seq] 左转 未达成: state=%d target=%ld achieved=%ld"
+                        " err=%ld t=%lums\r\n",
+                        (int)rep.state, (long)rep.target, (long)rep.achieved,
+                        (long)rep.error, (unsigned long)rep.elapsed_ms);
+                    c4s_fail("左转90°未达成");
+                    break;
+                }
+                DBG("[c4seq] 左转90° 完成 (%lums)\r\n",
+                    (unsigned long)rep.elapsed_ms);
+
+                ret = c4s_start_straight(C4S_FWD2_MM, C4S_SPEED_MMPS,
+                                         C4S_FWD2_TMO_MS);
+                if (ret != 0U)
+                {
+                    DBG("[c4seq] MoveStraight ret=%u\r\n", (unsigned)ret);
+                    c4s_fail("前进1400mm启动失败");
+                    break;
+                }
+                DBG("[c4seq] 前进 %ldmm @ %ldmm/s\r\n",
+                    (long)C4S_FWD2_MM, (long)C4S_SPEED_MMPS);
+                s_c4s.step    = C4S_FWD2;
+                s_c4s.step_ms = now;
+            }
+            else if ((now - s_c4s.step_ms) >= C4S_TURN_TMO_MS)
+            {
+                c4s_fail("左转90°超时");
+            }
+            break;
+
+        case C4S_FWD2:
+            if (AT8236_HasFreshTotals(App_GetBoard(), now, C4S_FB_FRESH_MS) == 0U)
+            {
+                c4s_fail("前进1400mm途中反馈过期");
+                break;
+            }
+            if (ChassisMotion_IsDone())
+            {
+                ChassisMotionReport_t rep;
+
+                ChassisMotion_GetReport(&rep);
+                if (ChassisMotion_Succeeded() == false)
+                {
+                    DBG("[c4seq] 1400mm 未达成: state=%d target=%ld achieved=%ld"
+                        " err=%ld t=%lums\r\n",
+                        (int)rep.state, (long)rep.target, (long)rep.achieved,
+                        (long)rep.error, (unsigned long)rep.elapsed_ms);
+                    c4s_fail("前进1400mm未达成");
+                    break;
+                }
+                c4s_stop();
+                s_c4s.step = C4S_DONE;
+                DBG("[c4seq] [PASS] 序列完成: 550mm -> 铲斗105/165 -> 左转90"
+                    " -> 1400mm (%lums), 铲斗保持 %u deg\r\n",
+                    (unsigned long)rep.elapsed_ms,
+                    (unsigned)Bucket_GetAngle());
+            }
+            else if ((now - s_c4s.step_ms) >= C4S_FWD2_TMO_MS)
+            {
+                c4s_fail("前进1400mm超时");
+            }
+            break;
+
+        case C4S_DONE:
+        case C4S_FAIL:
+        default:
+            break;
+    }
+}
+
+/*==============================================================================
  * 未选择任何层
  *============================================================================*/
 #else
@@ -3120,6 +3698,7 @@ void Debug_ControlTick(void)
     }
 #endif
 
+#if !APP_CAR4
     /* 升降模块的 PID 按 10ms 配置: 5ms 节拍下调一次 -> 实际 10ms */
     {
         static uint8_t div2;
@@ -3130,8 +3709,9 @@ void Debug_ControlTick(void)
         }
     }
 
-    Bucket_Tick();
     DC_Motor_Tick();
+#endif
+    Bucket_Tick();
 
 #if (DEBUG_VISION_ENABLE == 1)
     /* 控制环里只写快照, 不调用 btdbg(库只允许在主循环调用) */

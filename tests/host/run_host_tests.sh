@@ -113,6 +113,12 @@ gcc -Wall -Wextra -Werror -std=c11 -I User/APP \
     -o "$OUT_BENCH_CMD"
 "$OUT_BENCH_CMD"
 
+OUT_CAR4_CMD="$(mktemp -d)/t_car4_cmd"
+gcc -Wall -Wextra -Werror -std=c11 -DAPP_CAR4=1 -I User/APP \
+    User/APP/bench_cmd.c tests/host/test_bench_cmd.c \
+    -o "$OUT_CAR4_CMD"
+"$OUT_CAR4_CMD"
+
 # 串口启动/中止门控: 行结束符忽略、非 G/R 字节锁存中止、溢出即中止.
 OUT_SERIAL_GATE="$(mktemp -d)/t_debug_serial_gate"
 gcc -Wall -Wextra -Werror -std=c11 -I User/APP \

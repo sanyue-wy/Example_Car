@@ -57,19 +57,34 @@ extern "C" {
  * 3. 机械参数
  *============================================================================*/
 
-/* 轮径(mm): 实测 Ø60mm(单位是 mm, 不是 60cm)。
- * 标定方法: chassis_debug 直行 1000mm, 实测走 1050mm -> 60 * 1000/1050 */
+#ifndef APP_CAR4
+#define APP_CAR4                 0
+#endif
+
+/* 轮径(mm): 车辆四实测 Ø85mm, 其它车沿用 Ø60mm。
+ * 标定方法: 直行 1000mm, 实测走 Xmm -> 当前轮径 * 1000/X */
+#if APP_CAR4
+#define WHEEL_DIAMETER_MM        85.0f
+#else
 #define WHEEL_DIAMETER_MM        60.0f
+#endif
 
 /* 底盘资料基线(2026-12-05 用户确认): JGA25-370-103K, 减速比103, 轮径60mm。
  * JGA 表中空载60rpm、额定46rpm; 60mm轮对应约188/145mm/s, 非实车测速。
  * 不使用另一张 CGM25-370 表的100减速比/85rpm/55rpm数据。
  * 编码器每电机轴圈每路11个信号, 四倍频后输出轴一圈4532计数。
  * 下列值用于主控换算, 不代表驱动板 Flash 已同步; SpeedDir 不写板内参数。 */
-#define ENCODER_PPR              11
-#define ENCODER_MULT             4       /* TI12 四倍频 */
-#define GEAR_RATIO               103.0f
-#define ENCODER_CPR              ((uint32_t)((float)ENCODER_PPR * ENCODER_MULT * GEAR_RATIO))
+#define ENCODER_PPR              11U
+#define ENCODER_MULT             4U      /* TI12 四倍频 */
+#if APP_CAR4
+/* 车辆四：减速比 28，312 rpm 是减速箱输出轴的规格转速，不参与编码器换算。
+ * 轮径 85mm，电机轴编码器线数沿用 11 线，实车需核对。 */
+#define GEAR_RATIO               28U
+#define CHASSIS_OUTPUT_RPM       312U
+#else
+#define GEAR_RATIO               103U
+#endif
+#define ENCODER_CPR              (ENCODER_PPR * ENCODER_MULT * GEAR_RATIO)
 
 /* 左右轮中心距(mm): 实测车头方向左右两轮中心距 = 234mm,
  * 用于里程计航向与原地转弧长换算。
@@ -119,8 +134,8 @@ extern "C" {
 /* 底盘电机: 由 AT8236 驱动板经 USART2 控制, 主控不占 PWM/GPIO */
 #define AT8236_UART_HANDLE       (&huart2)
 #define AT8236_MOTOR_TYPE        AT8236_MOTOR_310   /* 主控候选值: 按板手册A->A/B->B选310; 实际相序未验证, 禁止据此自动写板 */
-#define AT8236_ENCODER_LINES     11U
-#define AT8236_GEAR_RATIO        103U
+#define AT8236_ENCODER_LINES     ENCODER_PPR
+#define AT8236_GEAR_RATIO        GEAR_RATIO
 #define AT8236_DEADZONE          1600U
 
 /* 升降电机: 编码器直流电机直驱丝杆 */

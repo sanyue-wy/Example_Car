@@ -121,6 +121,46 @@
             }
         },
         {
+            "name": "Car4",
+            "inherits": "Bench",
+            "binaryDir": "${sourceDir}/build/Car4",
+            "cacheVariables": {
+                "APP_CAR4": "ON"
+            }
+        },
+        {
+            "name": "Car4ServoZero",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Car4ServoZero",
+            "cacheVariables": {
+                "APP_CAR4": "ON",
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_SERVO_ZERO_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
+            "name": "Car4Seq",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Car4Seq",
+            "cacheVariables": {
+                "APP_CAR4": "ON",
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_CAR4_SEQ_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
             "name": "ChassisDist",
             "inherits": "Debug",
             "binaryDir": "${sourceDir}/build/ChassisDist",
@@ -187,6 +227,18 @@
         {
             "name": "Bench",
             "configurePreset": "Bench"
+        },
+        {
+            "name": "Car4",
+            "configurePreset": "Car4"
+        },
+        {
+            "name": "Car4ServoZero",
+            "configurePreset": "Car4ServoZero"
+        },
+        {
+            "name": "Car4Seq",
+            "configurePreset": "Car4Seq"
         },
         {
             "name": "ChassisDist",

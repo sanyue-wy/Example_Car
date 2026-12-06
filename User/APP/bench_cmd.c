@@ -38,7 +38,7 @@ static uint8_t bc_read_int(const char **p, uint16_t *left, int32_t *out)
     {
         if (value > (100000L)) { return 0U; }   /* 明显越界, 不必精确累加 */
         value = (value * 10) + (int32_t)(**p - '0');
-        digits++;
+        digits = 1U;
         (*p)++;
         (*left)--;
     }
@@ -72,6 +72,7 @@ uint8_t BenchCmd_Parse(const char *line, uint16_t len, BenchCmd *out)
     out->speed_mmps = 0;
     out->duration_ms = 0U;
     out->distance_mm = 0;
+    out->angle_deg = 0U;
 
     bc_skip_space(&p, &left);
     if (left == 0U)
@@ -93,6 +94,52 @@ uint8_t BenchCmd_Parse(const char *line, uint16_t len, BenchCmd *out)
         return 1U;
     }
 
+#if defined(APP_CAR4) && APP_CAR4
+    if (head == 'a')
+    {
+        int32_t angle;
+
+        if (bc_read_int(&p, &left, &angle) && bc_tail_blank(p, left) &&
+            (angle >= 0) && (angle <= 270))
+        {
+            out->type = BC_CMD_SERVO;
+            out->angle_deg = (uint16_t)angle;
+        }
+        return 1U;
+    }
+
+    if (head == 'w')
+    {
+        int32_t mm   = (int32_t)BENCH_CMD_WAVE_MM;
+        int32_t mmps = (int32_t)BENCH_CMD_WAVE_MMPS;
+
+        bc_skip_space(&p, &left);
+        if (left != 0U)
+        {
+            if (!bc_read_int(&p, &left, &mm)) { return 1U; }
+            bc_skip_space(&p, &left);
+            if (left != 0U)
+            {
+                if (!bc_read_int(&p, &left, &mmps)) { return 1U; }
+            }
+        }
+        if (!bc_tail_blank(p, left)) { return 1U; }
+        if (((mm > -BENCH_CMD_DIST_MM_MIN) && (mm < BENCH_CMD_DIST_MM_MIN)) ||
+            (mm > BENCH_CMD_DIST_MM_MAX) || (mm < -BENCH_CMD_DIST_MM_MAX))
+        {
+            return 1U;
+        }
+        if ((mmps < BENCH_CMD_DIST_MMPS_MIN) || (mmps > BENCH_CMD_MMPS_MAX))
+        {
+            return 1U;
+        }
+
+        out->type = BC_CMD_WAVE;
+        out->distance_mm = mm;
+        out->speed_mmps = (int16_t)mmps;
+        return 1U;
+    }
+#else
     if (head == 'm')
     {
         int32_t channel;
@@ -125,6 +172,7 @@ uint8_t BenchCmd_Parse(const char *line, uint16_t len, BenchCmd *out)
         out->speed_mmps = (int16_t)mmps;
         return 1U;
     }
+#endif
 
     if (head == 'd')
     {
@@ -142,12 +190,14 @@ uint8_t BenchCmd_Parse(const char *line, uint16_t len, BenchCmd *out)
             }
         }
         if (!bc_tail_blank(p, left)) { return 1U; }
-        if ((mm == 0) ||
-            (mm > (int32_t)BENCH_CMD_MM_MAX) ||
-            (mm < -(int32_t)BENCH_CMD_MM_MAX)) { return 1U; }
-        if ((mmps == 0) ||
-            (mmps > (int32_t)BENCH_CMD_MMPS_MAX) ||
-            (mmps < -(int32_t)BENCH_CMD_MMPS_MAX)) { return 1U; }
+        if (((mm > -BENCH_CMD_DIST_MM_MIN) && (mm < BENCH_CMD_DIST_MM_MIN)) ||
+            (mm > BENCH_CMD_DIST_MM_MAX) || (mm < -BENCH_CMD_DIST_MM_MAX)) { return 1U; }
+#if defined(APP_CAR4) && APP_CAR4
+        if ((mmps < BENCH_CMD_DIST_MMPS_MIN) || (mmps > BENCH_CMD_MMPS_MAX)) { return 1U; }
+#else
+        if ((mmps == 0) || (mmps > BENCH_CMD_MMPS_MAX) ||
+            (mmps < -BENCH_CMD_MMPS_MAX)) { return 1U; }
+#endif
 
         out->type = BC_CMD_DISTANCE;
         out->distance_mm = mm;
