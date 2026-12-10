@@ -55,7 +55,7 @@ User/
 ├── APP/
 │   ├── app_config.h       ★ 唯一调参入口(硬件参数/赛道/高度/角度/策略)
 │   ├── app.h / app.c      比赛状态机 + 动作脚本执行器 + 安全监控
-│   ├── app_script.h / .c  L1/L2 动作脚本(纯数据表)
+│   ├── app_script.h / .c  固定地图动作脚本(纯数据表)
 │   ├── app_log.h / .c     极简整数打印(避免 vsnprintf 撑爆 64K Flash)
 │   ├── task_it.h / .c     周期任务注册(1 ms 节拍 → 5 ms 控制环)
 │   ├── debug.h / debug.c  分层自检(宏开关)
@@ -146,13 +146,12 @@ PB12 不是独立硬件断电急停；Debug20cm 对它的采样是主循环软�
 
 ### 4.1 动作脚本（`app_script.c`，全部为数据表）
 
-`COLLECT → TRAVEL → (PLACE_L2 | PLACE_L1) → RETREAT`
+固定地图只有一段 `SEG_FIXED_MAP`：
 
-- `STRATEGY_LEVEL2_ENABLE = 0`（默认）：走 `PLACE_L1`（下层平台区，+5/块）
-  - **原因：升降有效行程 200 mm < 中间平台台面 262 mm，本车物理上够不到中间平台。**
-  - 换长行程丝杆后把 `LIFT_TRAVEL_MAX_MM` 与 `LIFT_H_LEVEL2` 改对、把本宏置 1，
-    `app_config.h` §11 的守卫会放行；L2 未到位会自动跳到 L1（`ACT_CHECK_LIFT`）。
-- 带 `/* TUNE */` 注释的距离/角度全部是占位值，必须实测（见 §5 调参顺序）。
+`前进16cm → 舵机-76° → 前进16cm → 舵机-30° → 后退4cm → 左转110° → 前进85cm → 舵机-76° → 前进20cm`
+
+每步之后 `ACT_WAIT` 停 500ms。距离/角度集中在 `app_script.c` 顶部的"待调参数"，
+改数值即可，不动 `app.c` 的执行器。舵机角度是相对零位的绝对角度（正=向上，负=向下）。
 
 ---
 
@@ -371,7 +370,7 @@ cmake --build --preset WheelProbe
 | 7 | 所有新 `.c` 在 CMakeLists，所有新目录在 include 列表 | ✅ | `CMakeLists.txt` |
 | 7b | 启动键未配置时不会"凭空启动" | ✅ | `App_InitDrivers` 直读 `GPIOB->CRH[19:16]`，非上拉输入 → `s_hw_missing` → MATCH 下直接 FAULT |
 | 8 | `app_config.h` 无遗留 `APP_CFG_UNSET` | ✅ | §11 用 `_Static_assert` 守卫；另加 6 条数值校验 |
-| 9 | L2 不到位自动转 L1，单步超时都有去向 | ✅ | `ACT_CHECK_LIFT` 返回非 0 → `ON_TO_FALLBACK` → `SEG_PLACE_L1` |
+| 9 | 固定地图单步超时都有去向 | ✅ | 每一步都是 `ON_TO_FINISH`，失败直接收尾 |
 | 10 | 升降必须先回零再跑脚本 | ✅ | `App_BeginHoming()`，回零期间 `homing_wait` 阻止脚本推进 |
 
 ### 7.1 编译矩阵（已全部实测）
@@ -390,6 +389,19 @@ cmake --build --preset WheelProbe
 ---
 
 ## 8. 构建与内存
+
+> **常用镜像速查**（烧写统一选 `build/<镜像>/Example_Car.elf`）
+>
+> | 镜像 | 编译命令 | 启动方式 |
+> |---|---|---|
+> | `Car2Seq` | `cmake --preset Car2Seq && cmake --build build/Car2Seq` | 上电 2s 后自动跑固定地图序列 |
+> | `Match` | `cmake --preset Match && cmake --build build/Match` | 按 PB12 启动键，跑 app_script 固定地图 |
+> | `Debug` | `cmake --preset Debug && cmake --build build/Debug` | ASCII 调试；分层宏在 debug_config.h 里选 |
+> | `Vision` | `cmake --preset Vision && cmake --build build/Vision` | 蓝牙可视化 + PB12 启动 app 流程 |
+>
+> `Car2Seq` 由 `BTDBG_SEQ_DEBUG=ON` 打开 `seq_debug`，数值在 `debug.c` 的
+> `SEQ_MOVE*_CM` / `SEQ_SERVO*_DEG` / `SEQ_TURN1_DEG`；它与 `app_script.c`
+> 里的 `FIXED_*` 是两份镜像，改流程时两边都要改。
 
 ```bash
 cmake --preset Debug   && cmake --build --preset Debug
@@ -486,8 +498,7 @@ UART 接受提交不代表驱动板已应答或写 Flash 成功，不能仅凭�
    - "结束后升降回 HOME 并禁用电机"是否算"停止"？
      已做成宏开关 `FINISH_PARK_LIFT`（默认 1 = 回 HOME 并禁用）。
 7. **蜂鸣器**：`BEEPER_ENABLE = 0`，本车未确认有无蜂鸣器。
-8. **L2 降级路径的实测**：默认关闭 L2 后该分支不会被走到，
-   启用 L2 前需单独验证 `ACT_CHECK_LIFT` → `SEG_PLACE_L1` 的跳转。
+8. **固定地图流程**：只有 `SEG_FIXED_MAP` 一段，任一运动步超时都会直接进入收尾。
 9. **`YAW_*` 参数热更新未实现**：航向保持在 `chassis_motion.c` 里是编译期常量；
    若需在线调，需要在 `chassis_motion` 增加 setter。
 10. **`WHEEL_DIA` / `ENC_CPR` 热更新**：目前只接受 IDLE 写入，下次上电生效。

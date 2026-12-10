@@ -239,6 +239,15 @@ static uint8_t App_StartStep(const ActStep_t *st)
             }
             return Bucket_SetPose((BucketPose_e)st->p1);
 
+        case ACT_SERVO:
+        {
+            int32_t phys = (int32_t)BUCKET_ANG_ZERO + st->p1;
+
+            if (phys < 0)   { phys = 0; }
+            if (phys > 270) { phys = 270; }
+            return (Bucket_SetAngle((uint16_t)phys) == 0U) ? 0U : 1U;
+        }
+
         case ACT_CHECK_LIFT:
             return Lift_HasReached((float)st->p1, (float)st->p2) ? 0U : 1U;
 
@@ -268,6 +277,7 @@ static bool App_StepDone(const ActStep_t *st)
             return Lift_HasReached((float)st->p1, LIFT_ARRIVE_TOL_MM);
 
         case ACT_BUCKET:
+        case ACT_SERVO:
             return Bucket_IsDone();
 
         case ACT_CHECK_LIFT:
@@ -403,6 +413,10 @@ static bool App_RunScript(void)
         else if (st->type == ACT_BUCKET)
         {
             /* 舵机按时间到位, 超时说明没在动: 保持当前角度, 不额外动作 */
+        }
+        else if (st->type == ACT_SERVO)
+        {
+            /* 舵机无位置反馈: 超时保持当前角度, 不额外动作 */
         }
 
         switch (st->on_timeout)

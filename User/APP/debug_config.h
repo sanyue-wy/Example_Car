@@ -25,6 +25,9 @@
  *           10. test_4_debug      第四次检查演示: 等 1s -> 前进 30cm ->
  *                                  铲斗以 135° 为中位上下各 30°
  *                                  (自动执行, 车会跑!)
+ *           11. seq_debug        上电自动固定地图序列: 前进/舵机/前进/舵机/后退/
+ *                                  左转110/前进/舵机/前进, 每步停 0.5s
+ *                                  (Car2Seq preset 打开, 车会跑!)
  *          DEBUG_VISION_ENABLE 是"观察通道", 可与上面任意一层同时打开。
  */
 
@@ -78,8 +81,12 @@
 #ifndef test_4_debug
 #define test_4_debug        0  /* 第四次检查 (台架用, 默认关): 置 1 时比赛/Match 构建会 #error */
 #endif
+/* seq_debug: 上电自动跑固定地图序列(Car2Seq 镜像).
+ *   打开方式: `cmake --preset Car2Seq` (等价于 -DBTDBG_SEQ_DEBUG=ON).
+ *   手动置 1 时, DEBUG_VISION_ENABLE 必须为 0(见下方互斥检查);
+ *   序列数值在 debug.c 的 SEQ_MOVE*_CM / SEQ_SERVO*_DEG / SEQ_TURN1_DEG. */
 #ifndef seq_debug
-#define seq_debug           0   /* 自动动作序列镜像: 车会跑, 铲斗会动! */
+#define seq_debug           0   /* 11. 上电自动固定地图序列(Car2Seq preset), 车会跑! */
 #endif
 #ifndef script_debug
 #define script_debug        0   /* 8. 单段动作脚本试跑, 车会跑! */
@@ -128,8 +135,9 @@
  * 默认值推导出来 —— 早期版本写成 `RUN_MODE==RUN_DEBUG ? 1 : 0`, 结果是
  * `cmake --preset Release`(RUN_MODE 未定义 → 回落 RUN_DEBUG)会静默编进该
  * 通道, 与"Release=生产"的直觉相反。
- * 打开方式只有一个: 显式 opt-in, 即 CMake 的 -DBTDBG_ENABLE_VISION=TRUE
- * (见 CMakePresets.json 的 Debug preset 与 CMakeLists.txt)。 */
+ * 打开方式只有一个: 显式 opt-in, 即 CMake 的 -DBTDBG_FORCE_VISION=TRUE
+ * (见 CMakePresets.json 的 Vision preset 与 CMakeLists.txt)。
+ * Debug preset 显式把它关掉, 方便在下面直接打开分层调试宏。 */
 #ifndef DEBUG_VISION_ENABLE
 #define DEBUG_VISION_ENABLE     0
 #endif

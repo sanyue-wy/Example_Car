@@ -87,6 +87,7 @@ static uint32_t s_last_print_ms __attribute__((unused));
  *============================================================================*/
 #define DBG_ALIVE_PERIOD_MS 1000U
 
+#if (seq_debug != 1)
 static void debug_alive_tick(uint32_t now_ms)
 {
     static uint32_t s_next_ms = 0U;
@@ -103,6 +104,7 @@ static void debug_alive_tick(uint32_t now_ms)
     DBG("[alive] beat=%lu tick=%lu\r\n",
         (unsigned long)s_beats, (unsigned long)now_ms);
 }
+#endif
 
 /* 控制节拍实现标记: 某些层需要自己跑 Chassis_Task, 用一个宏统一开关 */
 #if (motor_open_debug == 1) || (motor_pid_debug == 1) || \
@@ -2959,143 +2961,89 @@ static void Debug_Run(uint32_t now)
 }
 
 /*==============================================================================
- * 自动动作序列镜像: 上电自动执行(车会跑, 铲斗会动!)
+ * 自动动作序列镜像(seq_debug): 上电自动跑完, 全程不打印
  *
- *   1) 前进 550 mm
- *   2) 铲斗向下 30°: 中位 -> 中位-30
- *   3) 再向上 60°  : 中位-30 -> 中位+30
- *   4) 原地左转 90°(逆时针, ChassisMotion_Turn 正角)
- *   5) 前进 1400 mm
+ *   0) 上电静置 2s, 舵机回零位
+ *   1) 前进 16cm
+ *   2) 舵机 -76 度
+ *   3) 前进 16cm
+ *   4) 舵机 -30 度
+ *   5) 后退 4cm
+ *   6) 左转 110 度
+ *   7) 前进 85cm
+ *   8) 舵机 -76 度
+ *   9) 前进 20cm
  *
- * 安全设计:
- *   - 上电先 HOLD; MAll 反馈连续 500ms 新鲜(最多等 5s)后再等 2s 才动;
- *   - 每步都有超时与反馈新鲜度检查, 任一失败立即停车并打印原因, 不重试;
- *   - 运动中 USART1 收到任意字符(如 'X')立即停车;
- *   - 铲斗全程保持输出: 失败停在当前角度, 不 Disarm(避免掉斗).
+ *   每步之间停 500ms; 舵机步固定等 700ms。
+ *   所有距离/角度集中在"待调参数"一段, 调参只改数值, 不动执行流程。
  *============================================================================*/
 #elif (seq_debug == 1)
 
-/*==============================================================================
- * 最简写死序列镜像: 上电自动跑完, 不接管串口, 只用固定节拍推进
- *
- *   1) 上电静置 2s (等驱动板 boot)
- *   2) 铲斗向上 30°(中位+30) -> 归零(中位), 各停 700ms
- *   3) 等 1s
- *   4) 前进 500mm @100mm/s, 到位或超时都停车
- *   5) 停 2s
- *   6) 铲斗向下 30°(中位-30) -> 归零(中位), 各停 700ms
- *
- * 结果灯(PC13): 常亮 = 序列跑完; 闪 5 下 = 前进没走满 500mm(其余照常执行).
- *
- * 可靠性取舍: 舵机无位置反馈, 里程计也只在驱动板正常上报时才有意义, 所以
- *   这里不做任何"等反馈/等到位标志"的前置判定 —— 每一步要么固定时长、
- *   要么带超时, 任何一步异常都不会把整车永久挂住. 全程不注册 USART1 回调,
- *   串口噪声/蓝牙模块数据都不可能打断序列.
- *============================================================================*/
 #define SEQ_POWERUP_WAIT_MS     2000U   /* 上电静置, 等驱动板就绪 */
-#define SEQ_BUCKET_STEP_MS       700U   /* 舵机 400ms 行程 + 300ms 稳定 */
-#define SEQ_HOLD_MS             1000U   /* 铲斗归零后等 1s 再前进 */
-#define SEQ_STOP_HOLD_MS        2000U   /* 前进到位停车后再等 2s */
-#define SEQ_FWD_MM              500.0f  /* 前进 50cm */
-#define SEQ_SPEED_MMPS          100.0f
-#define SEQ_FWD_TMO_MS         12000U   /* 理论 5s, 留足余量 */
+#define SEQ_STEP_GAP_MS          500U   /* 每个动作之间停顿 0.5s */
+#define SEQ_SERVO_STEP_MS        700U   /* 舵机 400ms 行程 + 300ms 稳定 */
+#define SEQ_SPEED_MMPS          100.0f  /* 直行速度 mm/s */
+#define SEQ_W_MAX_DPS            90.0f  /* 原地转最大角速度 deg/s */
 
-/* 铲斗角度: 中位 BUCKET_ANG_ZERO, 本车 0~180°, 数值越大越"向上" */
-#define SEQ_ANG_MID   ((uint16_t)BUCKET_ANG_ZERO)                   /* 中位/归零 */
-#define SEQ_ANG_UP    ((uint16_t)(BUCKET_ANG_ZERO + 30))            /* 向上 30 */
-#define SEQ_ANG_DOWN  ((uint16_t)(BUCKET_ANG_ZERO - 30))            /* 向下 30 */
+/* ---- 待调参数: 按执行顺序排列, 只改这一段 ----
+ * 距离单位 cm(负=后退); 舵机角度是相对零位的绝对角度(正=向上, 负=向下);
+ * 转向正=左转(逆时针). */
+#define SEQ_MOVE1_CM              16    /* 1. 前进 */
+#define SEQ_SERVO1_DEG           (-76)  /* 2. 舵机 */
+#define SEQ_MOVE2_CM              16    /* 3. 前进 */
+#define SEQ_SERVO2_DEG           (-30)  /* 4. 舵机 */
+#define SEQ_MOVE3_CM              (-4)  /* 5. 前进(负=后退) */
+#define SEQ_TURN1_DEG            110    /* 6. 左转 */
+#define SEQ_MOVE4_CM              85    /* 7. 前进 */
+#define SEQ_SERVO3_DEG           (-76)  /* 8. 舵机 */
+#define SEQ_MOVE5_CM              20    /* 9. 前进 */
 
 typedef enum
 {
-    SEQ_WAIT_POWER = 0,    /* 上电静置 */
-    SEQ_BUCKET_UP,         /* 铲斗向上 30° */
-    SEQ_BUCKET_UP_ZERO,    /* 铲斗归零 */
-    SEQ_HOLD,              /* 归零后等 1s */
-    SEQ_FWD,               /* 前进 500mm */
-    SEQ_STOP_HOLD,         /* 到位停车后再等 2s */
-    SEQ_BUCKET_DOWN,       /* 铲斗向下 30° */
-    SEQ_BUCKET_DOWN_ZERO,  /* 铲斗归零 */
-    SEQ_DONE               /* 全部完成 */
-} SeqStep_e;
+    SEQ_ACT_MOVE = 0,   /* a = 距离 cm(正=前进) */
+    SEQ_ACT_SERVO,      /* a = 相对零位角度 deg(正=向上) */
+    SEQ_ACT_TURN,       /* a = 角度 deg(正=左转) */
+    SEQ_ACT_END
+} SeqAct_e;
+
+typedef struct
+{
+    SeqAct_e    act;
+    int32_t     a;
+} SeqStepDef_t;
+
+static const SeqStepDef_t s_seq_steps[] =
+{
+    { SEQ_ACT_MOVE,  SEQ_MOVE1_CM  },
+    { SEQ_ACT_SERVO, SEQ_SERVO1_DEG},
+    { SEQ_ACT_MOVE,  SEQ_MOVE2_CM  },
+    { SEQ_ACT_SERVO, SEQ_SERVO2_DEG},
+    { SEQ_ACT_MOVE,  SEQ_MOVE3_CM  },
+    { SEQ_ACT_TURN,  SEQ_TURN1_DEG },
+    { SEQ_ACT_MOVE,  SEQ_MOVE4_CM  },
+    { SEQ_ACT_SERVO, SEQ_SERVO3_DEG},
+    { SEQ_ACT_MOVE,  SEQ_MOVE5_CM  },
+    { SEQ_ACT_END,   0             },
+};
+
+typedef enum
+{
+    SEQ_WAIT_POWER = 0,   /* 上电静置 */
+    SEQ_ZERO_WAIT,        /* 等舵机回零位 */
+    SEQ_ACTIVE,           /* 正在执行某个动作 */
+    SEQ_GAP,              /* 动作之间的 0.5s 停顿 */
+    SEQ_DONE              /* 全部完成 */
+} SeqPhase_e;
 
 static struct
 {
-    SeqStep_e step;
-    uint32_t  step_ms;     /* 进入当前步骤的时刻 */
-    uint8_t   fwd_ok;      /* 前进是否真的达成(只影响结果灯) */
+    SeqPhase_e phase;
+    uint8_t    idx;        /* 当前动作下标 */
+    uint8_t    started;    /* 当前动作是否已下发 */
+    uint32_t   step_ms;    /* 进入当前相位的时刻 */
 } s_seq;
 
-/* --- 结果灯(PC13, 低电平点亮) --- */
-#define SEQ_LED_ON_MS      150U
-#define SEQ_LED_OFF_MS     250U
-#define SEQ_LED_GAP_MS    1200U
-
-static uint8_t  s_led_code;    /* 0 = 不闪(常亮或不亮) */
-static uint8_t  s_led_left;
-static uint8_t  s_led_phase;   /* 0=亮 1=灭 2=组间长停 */
-static uint32_t s_led_ms;
-
-static void seq_led_on(void)
-{
-    HAL_GPIO_WritePin(STATUS_LED_PORT, STATUS_LED_PIN, STATUS_LED_ON_STATE);
-}
-
-static void seq_led_off(void)
-{
-    HAL_GPIO_WritePin(STATUS_LED_PORT, STATUS_LED_PIN,
-                      (STATUS_LED_ON_STATE == GPIO_PIN_SET) ? GPIO_PIN_RESET
-                                                            : GPIO_PIN_SET);
-}
-
-/* code == 0 -> 常亮(成功); code > 0 -> 每轮闪 code 下(循环) */
-static void seq_led_finish(uint8_t code)
-{
-    if (code == 0U)
-    {
-        s_led_code = 0U;
-        seq_led_on();
-        return;
-    }
-
-    s_led_code  = code;
-    s_led_left  = code;
-    s_led_phase = 0U;
-    s_led_ms    = HAL_GetTick();
-    seq_led_on();
-}
-
-static void seq_led_tick(uint32_t now)
-{
-    uint32_t span;
-
-    if (s_led_code == 0U) { return; }
-
-    span = (s_led_phase == 0U) ? SEQ_LED_ON_MS
-         : (s_led_phase == 1U) ? SEQ_LED_OFF_MS
-                               : SEQ_LED_GAP_MS;
-    if ((now - s_led_ms) < span) { return; }
-    s_led_ms = now;
-
-    if (s_led_phase == 0U)
-    {
-        seq_led_off();
-        s_led_left--;
-        s_led_phase = (s_led_left == 0U) ? 2U : 1U;
-    }
-    else if (s_led_phase == 1U)
-    {
-        seq_led_on();
-        s_led_phase = 0U;
-    }
-    else
-    {
-        s_led_left  = s_led_code;
-        s_led_phase = 0U;
-        seq_led_on();
-    }
-}
-
-/* 立即停车: 底盘 hold + 驱动板 $spd:0 + 关使能 */
+/* 立即停车: 底盘 hold + 驱动板零速 + 关底盘使能 */
 static void seq_stop(void)
 {
     AT8236_Object *bd = App_GetBoard();
@@ -3111,25 +3059,91 @@ static void seq_stop(void)
     }
 }
 
+/* 相对零位角度 -> 物理角度(0~270), 越界钳位 */
+static uint16_t seq_phys_angle(int32_t rel_deg)
+{
+    int32_t phys = (int32_t)BUCKET_ANG_ZERO + rel_deg;
+
+    if (phys < 0)   { phys = 0; }
+    if (phys > 270) { phys = 270; }
+    return (uint16_t)phys;
+}
+
+/* 超时按距离/角度估算, 调到多远都不用同步改超时: 理论时间 x2 + 8s 余量 */
+static uint32_t seq_move_tmo_ms(int32_t dist_cm)
+{
+    int32_t mm = (dist_cm < 0) ? (-dist_cm * 10) : (dist_cm * 10);
+
+    return (uint32_t)((float)mm / SEQ_SPEED_MMPS * 2000.0f) + 8000U;
+}
+
+static uint32_t seq_turn_tmo_ms(int32_t deg)
+{
+    int32_t a = (deg < 0) ? -deg : deg;
+
+    return (uint32_t)((float)a / SEQ_W_MAX_DPS * 2000.0f) + 8000U;
+}
+
+/* 下发当前动作; 完成判定统一在 Debug_Run 里轮询 */
+static void seq_start_step(uint8_t idx)
+{
+    const SeqStepDef_t *st = &s_seq_steps[idx];
+
+    switch (st->act)
+    {
+        case SEQ_ACT_MOVE:
+            DC_Motor_Enable(DC_MOTOR_FL, true);
+            (void)ChassisMotion_MoveStraight((float)st->a * 10.0f,
+                                             SEQ_SPEED_MMPS,
+                                             seq_move_tmo_ms(st->a));
+            break;
+
+        case SEQ_ACT_SERVO:
+            (void)Bucket_SetAngle(seq_phys_angle(st->a));
+            break;
+
+        case SEQ_ACT_TURN:
+            (void)ChassisMotion_Turn((float)st->a,
+                                     SEQ_W_MAX_DPS,
+                                     seq_turn_tmo_ms(st->a));
+            break;
+
+        case SEQ_ACT_END:
+        default:
+            break;
+    }
+}
+
+/* 当前动作是否结束 */
+static bool seq_step_done(uint32_t now)
+{
+    switch (s_seq_steps[s_seq.idx].act)
+    {
+        case SEQ_ACT_MOVE:
+        case SEQ_ACT_TURN:
+            return ChassisMotion_IsDone();
+
+        case SEQ_ACT_SERVO:
+            return ((now - s_seq.step_ms) >= SEQ_SERVO_STEP_MS);
+
+        default:
+            return true;
+    }
+}
+
 static void Debug_Init(void)
 {
-    s_seq.step    = SEQ_WAIT_POWER;
+    s_seq.phase   = SEQ_WAIT_POWER;
+    s_seq.idx     = 0U;
+    s_seq.started = 0U;
     s_seq.step_ms = HAL_GetTick();
-    s_seq.fwd_ok  = 0U;
 
     seq_stop();   /* 上电先 HOLD, 不输出任何轮速 */
-
-    DBG("\r\n[seq] 最简写死序列镜像(不接管串口)\r\n");
-    DBG("[seq] 等2s -> 铲斗上30/归零 -> 等1s -> 前进500mm@100 -> 停2s"
-        " -> 铲斗下30/归零\r\n");
-    DBG("[seq] 结果灯: 常亮=完成, 闪5下=前进未达成\r\n");
 }
 
 static void Debug_Run(uint32_t now)
 {
-    seq_led_tick(now);
-
-    switch (s_seq.step)
+    switch (s_seq.phase)
     {
         case SEQ_WAIT_POWER:
             if ((now - s_seq.step_ms) >= SEQ_POWERUP_WAIT_MS)
@@ -3137,88 +3151,57 @@ static void Debug_Run(uint32_t now)
 #if !(defined(APP_CAR4) && (APP_CAR4 == 1))
                 Bucket_Arm();   /* 非 Car4 必须先 Arm 才能 SetAngle */
 #endif
-                (void)Bucket_SetAngle(SEQ_ANG_UP);
-                DBG("[seq] 铲斗 %u -> %u deg (向上 30)\r\n",
-                    (unsigned)SEQ_ANG_MID, (unsigned)SEQ_ANG_UP);
-                s_seq.step    = SEQ_BUCKET_UP;
+                (void)Bucket_SetAngle(seq_phys_angle(0));
+                s_seq.phase   = SEQ_ZERO_WAIT;
                 s_seq.step_ms = now;
             }
             break;
 
-        case SEQ_BUCKET_UP:
-            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
+        case SEQ_ZERO_WAIT:
+            /* 等回零动作走完(400ms), 再按脚本第 1 步开始 */
+            if ((now - s_seq.step_ms) >= SEQ_SERVO_STEP_MS)
             {
-                (void)Bucket_SetAngle(SEQ_ANG_MID);
-                DBG("[seq] 铲斗归零\r\n");
-                s_seq.step    = SEQ_BUCKET_UP_ZERO;
+                s_seq.idx     = 0U;
+                s_seq.started = 0U;
+                s_seq.phase   = SEQ_ACTIVE;
                 s_seq.step_ms = now;
             }
             break;
 
-        case SEQ_BUCKET_UP_ZERO:
-            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
+        case SEQ_ACTIVE:
+            if (s_seq.started == 0U)
             {
-                DBG("[seq] 等 %ums 再前进\r\n", (unsigned)SEQ_HOLD_MS);
-                s_seq.step    = SEQ_HOLD;
+                s_seq.started = 1U;
+                s_seq.step_ms = now;
+                seq_start_step(s_seq.idx);
+            }
+
+            if (seq_step_done(now))
+            {
+                s_seq.phase   = SEQ_GAP;
                 s_seq.step_ms = now;
             }
             break;
 
-        case SEQ_HOLD:
-            if ((now - s_seq.step_ms) >= SEQ_HOLD_MS)
+        case SEQ_GAP:
+            /* 每个动作之间固定停 SEQ_STEP_GAP_MS */
+            if ((now - s_seq.step_ms) >= SEQ_STEP_GAP_MS)
             {
-                DC_Motor_Enable(DC_MOTOR_FL, true);
-                (void)ChassisMotion_MoveStraight(SEQ_FWD_MM, SEQ_SPEED_MMPS,
-                                                 SEQ_FWD_TMO_MS);
-                DBG("[seq] 前进 %ldmm @ %ldmm/s\r\n",
-                    (long)SEQ_FWD_MM, (long)SEQ_SPEED_MMPS);
-                s_seq.step    = SEQ_FWD;
-                s_seq.step_ms = now;
-            }
-            break;
-
-        case SEQ_FWD:
-            if (ChassisMotion_IsDone() ||
-                ((now - s_seq.step_ms) >= SEQ_FWD_TMO_MS))
-            {
-                s_seq.fwd_ok = (uint8_t)((ChassisMotion_IsDone() &&
-                                          ChassisMotion_Succeeded()) ? 1U : 0U);
-                seq_stop();   /* 到位即停; 超时也停 */
-                DBG("[seq] 前进结束 ok=%u, 停车等 %ums\r\n",
-                    (unsigned)s_seq.fwd_ok, (unsigned)SEQ_STOP_HOLD_MS);
-                s_seq.step    = SEQ_STOP_HOLD;
-                s_seq.step_ms = now;
-            }
-            break;
-
-        case SEQ_STOP_HOLD:
-            if ((now - s_seq.step_ms) >= SEQ_STOP_HOLD_MS)
-            {
-                (void)Bucket_SetAngle(SEQ_ANG_DOWN);
-                DBG("[seq] 铲斗 %u -> %u deg (向下 30)\r\n",
-                    (unsigned)SEQ_ANG_MID, (unsigned)SEQ_ANG_DOWN);
-                s_seq.step    = SEQ_BUCKET_DOWN;
-                s_seq.step_ms = now;
-            }
-            break;
-
-        case SEQ_BUCKET_DOWN:
-            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
-            {
-                (void)Bucket_SetAngle(SEQ_ANG_MID);
-                DBG("[seq] 铲斗归零\r\n");
-                s_seq.step    = SEQ_BUCKET_DOWN_ZERO;
-                s_seq.step_ms = now;
-            }
-            break;
-
-        case SEQ_BUCKET_DOWN_ZERO:
-            if ((now - s_seq.step_ms) >= SEQ_BUCKET_STEP_MS)
-            {
-                s_seq.step = SEQ_DONE;
-                seq_led_finish((s_seq.fwd_ok != 0U) ? 0U : 5U);
-                DBG("[seq] [DONE] 序列结束 fwd_ok=%u\r\n",
-                    (unsigned)s_seq.fwd_ok);
+                s_seq.idx++;
+                if (s_seq_steps[s_seq.idx].act == SEQ_ACT_END)
+                {
+                    s_seq.phase = SEQ_DONE;
+                    seq_stop();
+                    /* 结束指示: PC13 常亮 */
+                    HAL_GPIO_WritePin(STATUS_LED_PORT, STATUS_LED_PIN,
+                                      STATUS_LED_ON_STATE);
+                }
+                else
+                {
+                    s_seq.started = 0U;
+                    s_seq.step_ms = now;
+                    s_seq.phase   = SEQ_ACTIVE;
+                }
             }
             break;
 
@@ -3255,7 +3238,7 @@ static void Debug_Run(uint32_t now)
 
 void debug_init(void)
 {
-#if (DEBUG_VISION_ENABLE == 0)
+#if (DEBUG_VISION_ENABLE == 0) && (seq_debug != 1)
     DBG("\r\n=== debug build ===\r\n");
 #endif
     App_InitDrivers();      /* 与比赛固件共用同一套硬件初始化, 执行器保持禁用 */
@@ -3322,8 +3305,10 @@ static void enc_probe_tick(uint32_t now_ms)
 
 void debug_run(void)
 {
+#if (seq_debug != 1)
     /* 最先执行: 哪一层把主循环卡住, 这一行都会跟着消失 */
     debug_alive_tick(HAL_GetTick());
+#endif
 
 #if defined(BTDBG_PIN_SCAN) && (BTDBG_PIN_SCAN == 1)
     /* 【临时诊断】20 Hz 打印 GPIOA / GPIOB 的整端口输入电平(十六进制)。

@@ -134,7 +134,8 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 
 # btdbg v1.3 SDK 预设注入:
 #   -DBTDBG_RUN_MODE=RUN_MATCH    : 比赛固件 (Match preset)。
-#   -DBTDBG_FORCE_VISION=TRUE     : **显式**打开可视化通道 (Debug preset 用; 也是负面测试开关)。
+#   -DBTDBG_FORCE_VISION=TRUE     : **显式**打开可视化通道 (Vision preset 用; 也是负面测试开关)。
+#       Debug preset 显式关掉它, 这样在 debug_config.h 里打开任一分层都不会撞互斥检查。
 #       这是打开该通道的唯一途径: debug_config.h 的默认值恒为 0, 不由构建类型推导
 #       (该通道无鉴权, 0x32..0x34 可远程驱动执行器, 见 debug_config.h 的安全说明)。
 #       显式配上 RUN_MATCH 时会触发 debug_config.h 的 #error, 编译失败(护栏负面测试)。
@@ -167,8 +168,8 @@ endif()
 if(BTDBG_BENCH_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
 endif()
-# 自动动作序列镜像: 前进550mm -> 铲斗下30 -> 上60 -> 左转90 -> 前进1400mm
-# (上电自动执行, 车会跑、铲斗会动!).
+# 自动动作序列镜像: 前进 -> 舵机 -> 前进 -> 舵机 -> 后退 -> 左转110 -> 前进
+# -> 舵机 -> 前进, 每步间停 500ms (上电自动执行, 车会跑、铲斗会动!).
 if(BTDBG_SEQ_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE seq_debug=1)
 endif()
