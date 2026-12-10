@@ -103,6 +103,26 @@
             "configurePreset": "Debug"
         },
         {
+            "name": "DriverTIM",
+            "configurePreset": "DriverTIM"
+        },
+        {
+            "name": "DriverPWM",
+            "configurePreset": "DriverPWM"
+        },
+        {
+            "name": "DriverEncoder",
+            "configurePreset": "DriverEncoder"
+        },
+        {
+            "name": "DriverUartEcho",
+            "configurePreset": "DriverUartEcho"
+        },
+        {
+            "name": "DriverUartSend",
+            "configurePreset": "DriverUartSend"
+        },
+        {
             "name": "Match",
             "configurePreset": "Match"
         },

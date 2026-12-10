@@ -126,7 +126,7 @@ int main(void)
 
     /* The console keeps the servo output armed at center until an explicit stop. */
     assert(servo_enabled);
-    rx("X"); at(8413U, false);
+    rx("X\r"); at(8413U, false);
     assert(!servo_enabled);
 
     /* Reset feedback stop guard baseline before route test. */
