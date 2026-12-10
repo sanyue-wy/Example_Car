@@ -168,7 +168,7 @@ endif()
 if(BTDBG_BENCH_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
 endif()
-# 自动动作序列镜像: 前进 -> 舵机 -> 前进 -> 舵机 -> 后退 -> 左转110 -> 前进
+# 自动动作序列镜像: 前进 -> 舵机 -> 前进 -> 舵机 -> 后退 -> 左转120 -> 前进
 # -> 舵机 -> 前进, 每步间停 500ms (上电自动执行, 车会跑、铲斗会动!).
 if(BTDBG_SEQ_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE seq_debug=1)

@@ -3,7 +3,8 @@
  * @brief   固定地图动作流程(APP_RUN 按顺序执行)
  *
  * @note    整个流程就是下面这一张表, 调参只改"待调参数"里的数值。
- *          每个动作之间由 ACT_WAIT 停 FIXED_GAP_MS(0.5s)。
+ *          每个动作之间由 ACT_WAIT 停 FIXED_GAP_MS(0.5s);
+ *          左转之后、前进85之前停 FIXED_GAP_TURN_MS(1.5s)。
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -15,14 +16,16 @@
  *   距离 cm(负=后退), 舵机角度相对零位(正=向上, 负=向下), 转向正=左转
  *============================================================================*/
 #define FIXED_SPEED_MMPS     100.0f   /* 直行速度 */
+#define FIXED_TURN_SPEED_DPS    45    /* 原地转向速度 deg/s */
 #define FIXED_GAP_MS           500U   /* 每一步之后停顿 0.5s */
+#define FIXED_GAP_TURN_MS     1500U   /* 左转之后、前进85之前停 1.5s */
 
 #define FIXED_MOVE1_CM          16
 #define FIXED_SERVO1_DEG      (-76)
 #define FIXED_MOVE2_CM          16
 #define FIXED_SERVO2_DEG      (-30)
-#define FIXED_MOVE3_CM         (-4)
-#define FIXED_TURN1_DEG        110
+#define FIXED_MOVE3_CM         (-3)
+#define FIXED_TURN1_DEG        120
 #define FIXED_MOVE4_CM          85
 #define FIXED_SERVO3_DEG      (-76)
 #define FIXED_MOVE5_CM          20
@@ -44,8 +47,8 @@ static const ActStep_t s_seg_fixed_map[] =
     { ACT_WAIT,  FIXED_GAP_MS, 0, 0U, ON_TO_FINISH, "gap" },
     { ACT_MOVE,  FIXED_MOVE_MM(FIXED_MOVE3_CM), (int32_t)FIXED_SPEED_MMPS, 0U, ON_TO_FINISH, "move3" },
     { ACT_WAIT,  FIXED_GAP_MS, 0, 0U, ON_TO_FINISH, "gap" },
-    { ACT_TURN,  FIXED_TURN1_DEG, (int32_t)CHASSIS_W_MAX_DPS, 0U, ON_TO_FINISH, "turn1" },
-    { ACT_WAIT,  FIXED_GAP_MS, 0, 0U, ON_TO_FINISH, "gap" },
+    { ACT_TURN,  FIXED_TURN1_DEG, (int32_t)FIXED_TURN_SPEED_DPS, 0U, ON_TO_FINISH, "turn1" },
+    { ACT_WAIT,  FIXED_GAP_TURN_MS, 0, 0U, ON_TO_FINISH, "gap_turn" },
     { ACT_MOVE,  FIXED_MOVE_MM(FIXED_MOVE4_CM), (int32_t)FIXED_SPEED_MMPS, 0U, ON_TO_FINISH, "move4" },
     { ACT_WAIT,  FIXED_GAP_MS, 0, 0U, ON_TO_FINISH, "gap" },
     { ACT_SERVO, FIXED_SERVO3_DEG, 0, 0U, ON_TO_FINISH, "servo3" },

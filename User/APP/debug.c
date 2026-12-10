@@ -2968,22 +2968,23 @@ static void Debug_Run(uint32_t now)
  *   2) 舵机 -76 度
  *   3) 前进 16cm
  *   4) 舵机 -30 度
- *   5) 后退 4cm
- *   6) 左转 110 度
+ *   5) 后退 3cm
+ *   6) 左转 120 度
  *   7) 前进 85cm
  *   8) 舵机 -76 度
  *   9) 前进 20cm
  *
- *   每步之间停 500ms; 舵机步固定等 700ms。
+ *   每步之间停 500ms; 左转之后、前进85之前停 1.5s; 舵机步固定等 700ms。
  *   所有距离/角度集中在"待调参数"一段, 调参只改数值, 不动执行流程。
  *============================================================================*/
 #elif (seq_debug == 1)
 
 #define SEQ_POWERUP_WAIT_MS     2000U   /* 上电静置, 等驱动板就绪 */
 #define SEQ_STEP_GAP_MS          500U   /* 每个动作之间停顿 0.5s */
+#define SEQ_TURN_GAP_MS         1500U   /* 左转之后、前进85之前停顿 1.5s */
 #define SEQ_SERVO_STEP_MS        700U   /* 舵机 400ms 行程 + 300ms 稳定 */
 #define SEQ_SPEED_MMPS          100.0f  /* 直行速度 mm/s */
-#define SEQ_W_MAX_DPS            90.0f  /* 原地转最大角速度 deg/s */
+#define SEQ_W_MAX_DPS            45.0f  /* 原地转速度 deg/s */
 
 /* ---- 待调参数: 按执行顺序排列, 只改这一段 ----
  * 距离单位 cm(负=后退); 舵机角度是相对零位的绝对角度(正=向上, 负=向下);
@@ -2992,8 +2993,8 @@ static void Debug_Run(uint32_t now)
 #define SEQ_SERVO1_DEG           (-76)  /* 2. 舵机 */
 #define SEQ_MOVE2_CM              16    /* 3. 前进 */
 #define SEQ_SERVO2_DEG           (-30)  /* 4. 舵机 */
-#define SEQ_MOVE3_CM              (-4)  /* 5. 前进(负=后退) */
-#define SEQ_TURN1_DEG            110    /* 6. 左转 */
+#define SEQ_MOVE3_CM              (-3)  /* 5. 前进(负=后退) */
+#define SEQ_TURN1_DEG            120    /* 6. 左转 */
 #define SEQ_MOVE4_CM              85    /* 7. 前进 */
 #define SEQ_SERVO3_DEG           (-76)  /* 8. 舵机 */
 #define SEQ_MOVE5_CM              20    /* 9. 前进 */
@@ -3184,8 +3185,12 @@ static void Debug_Run(uint32_t now)
             break;
 
         case SEQ_GAP:
-            /* 每个动作之间固定停 SEQ_STEP_GAP_MS */
-            if ((now - s_seq.step_ms) >= SEQ_STEP_GAP_MS)
+        {
+            /* 左转之后停 1.5s, 其余动作之间停 0.5s */
+            uint32_t gap = (s_seq_steps[s_seq.idx].act == SEQ_ACT_TURN)
+                         ? SEQ_TURN_GAP_MS : SEQ_STEP_GAP_MS;
+
+            if ((now - s_seq.step_ms) >= gap)
             {
                 s_seq.idx++;
                 if (s_seq_steps[s_seq.idx].act == SEQ_ACT_END)
@@ -3204,6 +3209,7 @@ static void Debug_Run(uint32_t now)
                 }
             }
             break;
+        }
 
         case SEQ_DONE:
         default:
