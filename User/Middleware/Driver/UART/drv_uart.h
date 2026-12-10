@@ -108,7 +108,7 @@ void   UART_Port_Tick(void);
 
 /* ===========================================================================
  * USART1 统一异步发送(整帧入环, TXE/TC 出队, 无 DMA)
- * 契约符号 DrvUart1_WriteFrameAsync 在 User/Device/Tool/BtDbg/wave0_weak_stubs.c 以弱符号
+ * 契约符号 DrvUart1_WriteFrameAsync 在 User/Tool/wave0_weak_stubs.c 以弱符号
  * 给出, 本文件提供强实现。主循环上下文调用; 中断里禁止调用。
  * ===========================================================================*/
 

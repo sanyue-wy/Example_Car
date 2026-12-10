@@ -84,7 +84,7 @@ void NMI_Handler(void)
 /**
   * @brief This function handles Hard fault interrupt.
   * @note  【已移出本文件】HardFault 现场导出需要在任何 C 序言(压栈)之前取到
-  *        异常栈帧, 因此实现放在 User/APP/debug/module/fault_dump.c 的 naked 入口里,
+  *        异常栈帧, 因此实现放在 User/APP/fault_dump.c 的 naked 入口里,
   *        这样才能打印出故障时的 PC/LR。若用 CubeMX 重新生成本文件,
   *        这里会重新出现一个重复定义, 编译期直接报错, 不会静默失效。
   */

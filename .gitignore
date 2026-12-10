@@ -32,5 +32,3 @@ Drivers/CMSIS/Core_A/
 Drivers/CMSIS/RTOS/
 Drivers/CMSIS/RTOS2/
 Drivers/CMSIS/docs/
-# ---- 宿主侧临时可执行文件 ----
-*.exe

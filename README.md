@@ -33,15 +33,17 @@ cmake/        工具链与 CubeMX 生成的构建脚本
 ## 构建
 
 ```bash
-cmake --preset Debug && cmake --build --preset Debug
-cmake --preset Match && cmake --build --preset Match
+cmake --preset Debug   && cmake --build --preset Debug
+cmake --preset Release && cmake --build --preset Release
 ```
 
 需要 `arm-none-eabi-gcc` + Ninja。产物为 `build/<preset>/Example_Car.elf`。
 
-- **Debug**：台架版，上电不主动跑动作。USART1（115200 8N1）等待命令，发送 `HELP` 列出用法。原来的 `Bench` 和 `Seq` 已并入此固件；固定联调用 `RUN` 启动。现场无 PB12 按键也可使用。
-- **Match**：比赛版，等待 PB12 触发，不接收台架动作命令。比赛路线固定为取料、行驶、下层放置、撤离。
-- 其它显式命名的 preset 是专用诊断，不是日常/比赛镜像，其中部分会上电自动动作。详见 [APP 手册](User/APP/README_APP.md)。
+| 配置 | FLASH | RAM |
+|---|---|---|
+| Debug（台架自检） | 45.6 KB（69.6%） | 4.6 KB |
+| Debug（比赛） | 57.2 KB（87.3%） | 4.7 KB |
+| **Release（比赛，推荐上场）** | **50.0 KB（76.3%）** | 4.7 KB |
 
 `build/` 与 `Drivers/CMSIS/{Lib,DSP,NN,Core_A,RTOS,RTOS2}` 不入库（后者合计约 48 MB，
 本构建只引用 `CMSIS/Include` 与 `CMSIS/Device/ST/STM32F1xx/Include`，见 `.gitignore`）。

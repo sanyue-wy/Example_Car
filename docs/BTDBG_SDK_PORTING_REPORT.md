@@ -30,13 +30,13 @@ git show btdbg-sdk-ready:docs/v13_golden_frames.json
 
 ## 2. 架构
 
-* `User/Device/Tool/BtDbg/btdbg_core/`：零 STM32 依赖协议核心（`btdbg_cobs` / `btdbg_crc16` /
+* `User/Tool/btdbg_core/`：零 STM32 依赖协议核心（`btdbg_cobs` / `btdbg_crc16` /
   `btdbg_proto.h` / `btdbg_core.c`），无任何 HAL/业务头、无 `#if DEBUG_VISION_ENABLE`。
-* `User/Device/Tool/BtDbg/port_example_car.c`：`BtDbg_HalOps_t`（USART1 异步整帧发送 + `HAL_GetTick`
+* `User/Tool/port_example_car.c`：`BtDbg_HalOps_t`（USART1 异步整帧发送 + `HAL_GetTick`
   + 临界区）+ `BtDbg_AppHooks_t`（0x31..0x34）。
 * `User/Middleware/Driver/UART/drv_uart.*`：USART1 整帧异步发送环（1024 B，`HAL_UART_Transmit_IT`）
   + 文本/二进制互斥。
-* `User/APP/debug/module/debug_vision.*`：薄适配层（遥测 0x10/0x11/0x12）。
+* `User/APP/debug_vision.*`：薄适配层（遥测 0x10/0x11/0x12）。
 * 裁剪：`btdbg` 调用方（`app.c` / `drv_uart.c` / `port_example_car.c` / `debug_vision.c`）
   统一包裹 `#if (DEBUG_VISION_ENABLE == 1)`，靠 `-ffunction-sections -fdata-sections
   -Wl,--gc-sections` 自动裁剪。
@@ -165,7 +165,7 @@ git show btdbg-sdk-ready:docs/v13_golden_frames.json
 
 ## 6. 关键约束（后续改动勿破坏）
 
-* `User/Device/Tool/BtDbg/btdbg_core/` 零 HAL、无 `#if DEBUG_VISION_ENABLE`。
+* `User/Tool/btdbg_core/` 零 HAL、无 `#if DEBUG_VISION_ENABLE`。
 * 除 `HELLO` 响应外全部 v1.2 金样逐字节不变；`HELLO` 仅 `proto_ver` 2 字节 0x0100→0x0103。
 * `Match`/比赛固件禁止任何调试分层与蓝牙（`debug_config.h` `#error` 双保险）。
 * 有线上位机与蓝牙不得同时占用 USART1。

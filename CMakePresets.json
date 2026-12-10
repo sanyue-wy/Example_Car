@@ -6,20 +6,109 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-            "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
-            "cacheVariables": {}
+		    "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "cacheVariables": {
+            }
         },
         {
-            "name": "debug-tools",
-            "hidden": true,
+            "name": "Debug",
             "inherits": "default",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
         },
         {
-            "name": "Debug",
-            "inherits": "debug-tools",
+            "name": "Release",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        },
+        {
+            "name": "Match",
+            "inherits": "Release",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_MATCH"
+            }
+        },
+        {
+            "name": "Debug20cm",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Debug20cm",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_CHASSIS_20CM_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
+            "name": "EncoderDir",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/EncoderDir",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_ENCODER_DIR_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
+            "name": "WheelProbe",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/WheelProbe",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_WHEEL_PROBE_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
+            "name": "SpeedDir",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/SpeedDir",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_SPEED_DIR_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
+            "name": "Vision",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Vision",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_FORCE_VISION": "ON",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
+            "name": "Bench",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Bench",
             "cacheVariables": {
                 "BTDBG_RUN_MODE": "RUN_DEBUG",
                 "BTDBG_BENCH_DEBUG": "ON",
@@ -32,63 +121,43 @@
             }
         },
         {
-            "name": "DriverTIM",
-            "inherits": "default",
-            "binaryDir": "${sourceDir}/build/DriverTIM",
+            "name": "ChassisDist",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/ChassisDist",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug",
                 "BTDBG_RUN_MODE": "RUN_DEBUG",
-                "BTDBG_BENCH_DEBUG": "OFF",
+                "BTDBG_CHASSIS_DIST_DEBUG": "ON",
                 "BTDBG_FORCE_VISION": "OFF",
-                "DRIVER_DEBUG": "1"
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
             }
         },
         {
-            "name": "DriverPWM",
-            "inherits": "DriverTIM",
-            "binaryDir": "${sourceDir}/build/DriverPWM",
-            "cacheVariables": {"DRIVER_DEBUG": "2"}
-        },
-        {
-            "name": "DriverEncoder",
-            "inherits": "DriverTIM",
-            "binaryDir": "${sourceDir}/build/DriverEncoder",
-            "cacheVariables": {"DRIVER_DEBUG": "3"}
-        },
-        {
-            "name": "DriverUartEcho",
-            "inherits": "DriverTIM",
-            "binaryDir": "${sourceDir}/build/DriverUartEcho",
-            "cacheVariables": {"DRIVER_DEBUG": "4"}
-        },
-        {
-            "name": "DriverUartSend",
-            "inherits": "DriverTIM",
-            "binaryDir": "${sourceDir}/build/DriverUartSend",
-            "cacheVariables": {"DRIVER_DEBUG": "5"}
-        },
-        {
-            "name": "Release",
-            "inherits": "default",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
-            },
-            "hidden": true
-        },
-        {
-            "name": "Match",
-            "inherits": "Release",
-            "cacheVariables": {
-                "BTDBG_RUN_MODE": "RUN_MATCH"
-            }
-        },
-        {
-            "name": "Vision",
-            "inherits": "debug-tools",
-            "binaryDir": "${sourceDir}/build/Vision",
+            "name": "Seq",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/Seq",
             "cacheVariables": {
                 "BTDBG_RUN_MODE": "RUN_DEBUG",
-                "BTDBG_FORCE_VISION": "ON",
+                "BTDBG_SEQ_DEBUG": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
+                "BTDBG_BOARD_PROVISION": "0",
+                "BTDBG_BOARD_RESET": "0",
+                "BTDBG_BOOT_BEACON": "OFF",
+                "BTDBG_ENC_PROBE": "OFF",
+                "BTDBG_PIN_SCAN": "OFF"
+            }
+        },
+        {
+            "name": "SingleMotorSafeProbe",
+            "inherits": "Debug",
+            "binaryDir": "${sourceDir}/build/SingleMotorSafeProbe",
+            "cacheVariables": {
+                "BTDBG_RUN_MODE": "RUN_DEBUG",
+                "BTDBG_SINGLE_MOTOR_SAFE_PROBE": "ON",
+                "BTDBG_FORCE_VISION": "OFF",
                 "BTDBG_BOARD_PROVISION": "0",
                 "BTDBG_BOARD_RESET": "0",
                 "BTDBG_BOOT_BEACON": "OFF",
@@ -103,32 +172,48 @@
             "configurePreset": "Debug"
         },
         {
-            "name": "DriverTIM",
-            "configurePreset": "DriverTIM"
-        },
-        {
-            "name": "DriverPWM",
-            "configurePreset": "DriverPWM"
-        },
-        {
-            "name": "DriverEncoder",
-            "configurePreset": "DriverEncoder"
-        },
-        {
-            "name": "DriverUartEcho",
-            "configurePreset": "DriverUartEcho"
-        },
-        {
-            "name": "DriverUartSend",
-            "configurePreset": "DriverUartSend"
+            "name": "Release",
+            "configurePreset": "Release"
         },
         {
             "name": "Match",
             "configurePreset": "Match"
         },
         {
+            "name": "Debug20cm",
+            "configurePreset": "Debug20cm"
+        },
+        {
+            "name": "EncoderDir",
+            "configurePreset": "EncoderDir"
+        },
+        {
+            "name": "WheelProbe",
+            "configurePreset": "WheelProbe"
+        },
+        {
+            "name": "SpeedDir",
+            "configurePreset": "SpeedDir"
+        },
+        {
             "name": "Vision",
             "configurePreset": "Vision"
+        },
+        {
+            "name": "Bench",
+            "configurePreset": "Bench"
+        },
+        {
+            "name": "ChassisDist",
+            "configurePreset": "ChassisDist"
+        },
+        {
+            "name": "Seq",
+            "configurePreset": "Seq"
+        },
+        {
+            "name": "SingleMotorSafeProbe",
+            "configurePreset": "SingleMotorSafeProbe"
         }
     ]
 }
