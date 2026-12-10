@@ -49,6 +49,10 @@ void Bucket_Init(void);
  */
 void Bucket_Arm(void);
 
+/* 台架只使能输出, 不引入默认 STOW 动作。 */
+bool Bucket_EnableOutput(void);
+bool Bucket_IsReady(void);
+
 /**
  * @brief  禁止输出(急停/收尾)
  * @note   停止比较输出(HAL_TIM_PWM_Stop), 舵机失去信号后保持机械位置

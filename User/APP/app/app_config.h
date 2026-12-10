@@ -135,9 +135,7 @@ extern "C" {
 #define BUCKET_SERVO_TIM         (&htim3)
 #define BUCKET_SERVO_CHANNEL     TIM_CHANNEL_1
 
-/* 启动按键: PB12 上拉输入, 按下为低电平(GND)。
- * 【需要在 CubeMX 中补充】PB12 = GPIO_Input, Pull-up。
- * 未配置时可用 app.h 的 APP_START_KEY_FALLBACK 走"调试口触发"。 */
+/* PB12 预留给旧版专用诊断，现场未装按键；Match 和日常 Debug 不依赖它。 */
 #define START_KEY_PORT           GPIOB
 #define START_KEY_PIN            GPIO_PIN_12
 #define START_KEY_ACTIVE_STATE   GPIO_PIN_RESET
@@ -156,6 +154,7 @@ extern "C" {
 /*==============================================================================
  * 5. 比赛时间 (R12 / G25 / R25)
  *============================================================================*/
+#define MATCH_POWERUP_DELAY_MS     2000U   /* 自检通过后，最早在上电满 2s 自动启动 */
 #define MATCH_TIME_LIMIT_MS      120000U   /* 规则上限 120 s */
 #define MATCH_SAFE_DEADLINE_MS   110000U   /* 到点强制收尾, 留 10 s 余量 */
 #define MATCH_HOMING_TIMEOUT_MS   10000U   /* 启动后回零的最长允许时间, 超时判故障 */
@@ -215,11 +214,7 @@ extern "C" {
 #define LIFT_H_CLEAR             45.0f   /* 越过倾倒区 30mm 墙 */
 #define LIFT_H_CARRY             60.0f   /* 运输 */
 #define LIFT_H_LEVEL1            20.0f   /* 放下层平台区 */
-/* 放中间平台: 铲斗底需高于 MID_PLATFORM_TOP_MM(262) + 余量。
- * 注意: 该值必须 <= LIFT_TRAVEL_MAX_MM, 否则本车物理上够不到(守卫在 §11)。
- * 当前行程 253mm 时 LIFT_H_LEVEL2 仍不可达 -> STRATEGY_LEVEL2_ENABLE 必须为 0。 */
-#define LIFT_H_LEVEL2            300.0f
-#define LIFT_ARRIVE_TOL_MM       5.0f    /* L2 判定"真的升到位"的容差 */
+#define LIFT_ARRIVE_TOL_MM       5.0f    /* 比赛升降到位容差 */
 
 /* 零点建立方式(P1-3)
  *   1 = 上电即零点: 设置阶段由队员把平台手动放到最底, 上电后当前位置记为 0,
@@ -287,13 +282,7 @@ extern "C" {
 /*==============================================================================
  * 10. 策略
  *============================================================================*/
-/* 中间平台方案(每块 +10 而非 +5)。
- * 本车升降有效行程 253mm < 中间平台台面 262mm, 物理上够不到 -> 默认关闭,
- * 保底走 L1(下层平台区)。换长行程丝杆后:
- *   LIFT_TRAVEL_MAX_MM >= LIFT_H_LEVEL2 且本宏置 1, §11 的守卫会放行。 */
-#define STRATEGY_LEVEL2_ENABLE   0
-#define COLLECT_TRIPS            1   /* 铲斗一次装不下 6 块时改 2 */
-#define APPROACH_GAP_MM          40.0f
+/* 比赛固定走 L1；动作顺序见 app_script.c。 */
 #define REACH_MM                 120.0f  /* 铲斗伸到平台上方的前进距离 */
 #define RETREAT_CLEARANCE_MM     100.0f  /* 结束时离平台/坡道/支撑管的最小距离 */
 
@@ -328,14 +317,6 @@ _Static_assert(WHEEL_DIAMETER_MM > 0.0f,                   "app_config.h: WHEEL_
 _Static_assert(MATCH_SAFE_DEADLINE_MS < MATCH_TIME_LIMIT_MS,
                "app_config.h: 安全截止时间必须小于比赛时间上限");
 _Static_assert(READY_LED_BLINK_MS > 0U,                    "app_config.h: LED 闪烁周期必须 > 0");
-
-/* L2 只能在整个机构够得到中间平台时启用 */
-#if (STRATEGY_LEVEL2_ENABLE == 1)
-_Static_assert(LIFT_TRAVEL_MAX_MM >= LIFT_H_LEVEL2,
-               "app_config.h: 升降行程不够 LIFT_H_LEVEL2, 不能启用中间平台方案");
-_Static_assert(LIFT_H_LEVEL2 > MID_PLATFORM_TOP_MM,
-               "app_config.h: LIFT_H_LEVEL2 必须高于中间平台台面");
-#endif
 
 /* 舵机角度必须落在 0~270 内(整型宏, 可用 #if) */
 #if (BUCKET_ANG_STOW < 0) || (BUCKET_ANG_STOW > 270)

@@ -35,19 +35,29 @@
 
 /* Private macros ------------------------------------------------------------*/
 
-#define APP_TICK_MS            5U       /* 控制周期 */
-#define APP_TICK_DIV           5U       /* TIM4 1ms -> 5ms */
+#define APP_FEEDBACK_WAIT_MS     800U
+#define APP_FEEDBACK_RETRY_MS    100U
+#define APP_BUCKET_TICK_MARGIN_MS 100U   /* 插值计时完成后留出控制节拍余量 */
 
 #ifndef BTDBG_BOARD_PROVISION
 #define BTDBG_BOARD_PROVISION  0        /* 正常启动不写驱动板 Flash 参数 */
 #endif
 
-/* 比赛程序最多包含的段数(COLLECT/TRAVEL/PLACE_Lx/RETREAT 共 4 段, 留余量) */
-#define AppScriptProgramSlots   (8U)
-
 /* Private types -------------------------------------------------------------*/
 
-/* Private types -------------------------------------------------------------*/
+typedef enum
+{
+    DRIVERS_IDLE = 0,
+    DRIVERS_PENDING,
+    DRIVERS_DONE
+} AppDriverInitState_e;
+
+typedef enum
+{
+    ROUTE_RUNNING = 0,
+    ROUTE_COMPLETE,
+    ROUTE_FAILED
+} AppRouteResult_e;
 
 /**
   * @brief  收尾阶段(APP_FINISH 与 MATCH 下的 APP_FAULT 共用)
@@ -85,10 +95,6 @@ typedef struct
     uint8_t    geofence_warned; /* P1-2: 越界已记录(只记录模式下防刷屏) */
 
     /* 脚本执行器 */
-    uint8_t    prg[AppScriptProgramSlots];
-    uint8_t    prg_len;
-    uint8_t    prg_idx;
-    const ScriptSegDef_t *seg;
     uint16_t   step_idx;
     uint8_t    step_started;
     uint32_t   step_ms;
@@ -109,6 +115,22 @@ static uint8_t            s_chassis_ok;
 
 /* 初始化期硬件缺失标志: 启动键/状态灯配置缺失或不符合要求时置 1 */
 static uint8_t            s_hw_missing;
+
+/* 驱动初始化进度只在前台读写。 */
+static AppDriverInitState_e s_driver_init;
+static uint32_t             s_feedback_start_ms;
+static uint32_t             s_feedback_retry_ms;
+#if (RUN_MODE == RUN_DEBUG)
+static uint32_t             s_feedback_baseline;
+#else
+static uint8_t              s_feedback_ok;
+static uint8_t              s_lift_init_ret;
+#endif
+
+#if (RUN_MODE == RUN_MATCH)
+/* 比赛指示灯仍需正确配置；上电定时启动不依赖 PB12。 */
+static uint8_t            s_led_config_invalid;
+#endif
 
 /* 逻辑轮序 -> 驱动板通道(实车接线), 定义见 chassis_map.h */
 static const uint8_t      s_wheel_map[CHASSIS_MOTOR_NUM] = CHASSIS_WHEEL_MAP;
@@ -239,12 +261,8 @@ static uint8_t App_StartStep(const ActStep_t *st)
             }
             return Bucket_SetPose((BucketPose_e)st->p1);
 
-        case ACT_CHECK_LIFT:
-            return Lift_HasReached((float)st->p1, (float)st->p2) ? 0U : 1U;
-
-        case ACT_END:
         default:
-            return 0U;
+            return 1U;
     }
 }
 
@@ -270,109 +288,64 @@ static bool App_StepDone(const ActStep_t *st)
         case ACT_BUCKET:
             return Bucket_IsDone();
 
-        case ACT_CHECK_LIFT:
-            return true;    /* 瞬时判断, 下发时已给出结果 */
-
         default:
-            return true;
+            return false;
     }
-}
-
-/**
-  * @brief  进入下一段(段内步号归零)
-  */
-static bool App_EnterSegment(uint8_t seg_idx)
-{
-    const ScriptSegDef_t *seg = AppScript_GetSegment(seg_idx);
-
-    if (seg == NULL)
-    {
-        return false;
-    }
-    s_app.seg       = seg;
-    s_app.step_idx  = 0U;
-    s_app.step_started = 0U;
-    return true;
 }
 
 /**
   * @brief  当前脚本执行一步
-  * @retval true 脚本全部走完
+  * @note   任一步失败后路线终止, 不再按未确认的位姿继续驱动执行器。
   */
-static bool App_RunScript(void)
+static AppRouteResult_e App_RunScript(void)
 {
-    const ActStep_t *st;
-    bool  timeout;
-    uint32_t elapsed;
+    const ActStep_t *st = AppScript_GetStep(s_app.step_idx);
 
-    if (s_app.seg == NULL)
+    if (st == NULL)
     {
-        return true;
+        return ROUTE_COMPLETE;
     }
 
-    /* 段走完 -> 进入程序里的下一段 */
-    if (s_app.step_idx >= s_app.seg->count)
-    {
-        s_app.prg_idx++;
-        if (s_app.prg_idx >= s_app.prg_len)
-        {
-            return true;
-        }
-        if (!App_EnterSegment(s_app.prg[s_app.prg_idx]))
-        {
-            return true;
-        }
-    }
-
-    st = &s_app.seg->steps[s_app.step_idx];
-
-    if (st->type == ACT_END)
-    {
-        s_app.step_idx = s_app.seg->count;   /* 段结束 */
-        return false;
-    }
+    const bool chassis_step = (st->type == ACT_MOVE) || (st->type == ACT_TURN);
+    uint32_t timeout_ms = st->timeout_ms;
 
     if (s_app.step_started == 0U)
     {
         s_app.step_started = 1U;
         s_app.step_ms      = HAL_GetTick();
 
-        /* ACT_CHECK_LIFT 是"询问式"步骤: 返回非 0 不是命令下发失败,
-           而是"没升到位", 必须走 on_timeout 的降级分支。
-           统一按 timeout=true 处理, 下面的 switch 会把它跳到 FALLBACK。 */
         if (App_StartStep(st) != 0U)
         {
-            App_Log("[app] step %u %s start FAILED/not-met\r\n",
+            App_Log("[app] step %u %s start FAILED\r\n",
                     (unsigned)s_app.step_idx, st->tag);
-            timeout = true;
-        }
-        else
-        {
-            timeout = false;
+            return ROUTE_FAILED;
         }
     }
-    else
+
+    if (st->type == ACT_BUCKET && timeout_ms == 0U)
     {
-        timeout = false;
+        /* 舵机无位置反馈, 这里只能检测插值是否如期结束。 */
+        timeout_ms = ((st->p2 == 0) ? BUCKET_MOVE_MS : (uint32_t)st->p2) + APP_BUCKET_TICK_MARGIN_MS;
     }
 
-    elapsed = HAL_GetTick() - s_app.step_ms;
-
-    if (!timeout && st->timeout_ms != 0U && elapsed >= st->timeout_ms)
+    uint32_t elapsed = HAL_GetTick() - s_app.step_ms;
+    if (timeout_ms != 0U && elapsed >= timeout_ms)
     {
-        timeout = true;
+        App_Log("[app] step %u %s TIMEOUT (%lu ms)\r\n",
+                (unsigned)s_app.step_idx, st->tag, (unsigned long)elapsed);
+        return ROUTE_FAILED;
     }
 
-    /* P0-3: 底盘动作在底层自己结束(超时/无反馈)时, 也按超时处理。
-       脚本里多数 ACT_MOVE 的 timeout_ms=0, 只有底层计时器,
-       若不在这里判失败, 超时会被当成功, ON_TO_FALLBACK/ON_TO_FINISH 永不执行。 */
-    if (!timeout && ((st->type == ACT_MOVE) || (st->type == ACT_TURN)) &&
-        ChassisMotion_IsDone() && !ChassisMotion_Succeeded())
+    /* ACT_MOVE 的自动超时由底盘计时; 底层结束不一定代表到位。 */
+    if ((chassis_step && ChassisMotion_IsDone() && !ChassisMotion_Succeeded()) ||
+        (st->type == ACT_BUCKET && !Bucket_IsArmed()))
     {
-        timeout = true;
+        App_Log("[app] step %u %s FAILED (%lu ms)\r\n",
+                (unsigned)s_app.step_idx, st->tag, (unsigned long)elapsed);
+        return ROUTE_FAILED;
     }
 
-    if (!timeout && App_StepDone(st))
+    if (App_StepDone(st))
     {
         /* 记录耗时(供赛后复盘) */
         if (s_app.step_log_cnt < 24U)
@@ -380,62 +353,11 @@ static bool App_RunScript(void)
             s_app.step_log_ms[s_app.step_log_cnt] = (uint16_t)elapsed;
         }
         s_app.step_log_cnt++;
-
         s_app.step_idx++;
         s_app.step_started = 0U;
-        return false;
     }
 
-    if (timeout)
-    {
-        App_Log("[app] step %u %s TIMEOUT (%lu ms)\r\n",
-                (unsigned)s_app.step_idx, st->tag, (unsigned long)elapsed);
-
-        /* 先保证这个动作停下来 */
-        if ((st->type == ACT_MOVE) || (st->type == ACT_TURN))
-        {
-            ChassisMotion_Stop();
-        }
-        else if (st->type == ACT_LIFT)
-        {
-            Lift_Stop();
-        }
-        else if (st->type == ACT_BUCKET)
-        {
-            /* 舵机按时间到位, 超时说明没在动: 保持当前角度, 不额外动作 */
-        }
-
-        switch (st->on_timeout)
-        {
-            case ON_TO_FALLBACK:
-            {
-                uint8_t fb = AppScript_FallbackSegment();
-
-                /* 在当前程序里找到降级段的位置; 找不到就直接收尾 */
-                for (uint8_t i = s_app.prg_idx + 1U; i < s_app.prg_len; i++)
-                {
-                    if (s_app.prg[i] == fb)
-                    {
-                        s_app.prg_idx = i;
-                        (void)App_EnterSegment(fb);
-                        return false;
-                    }
-                }
-                return true;
-            }
-
-            case ON_TO_NEXT:
-                s_app.step_idx++;
-                s_app.step_started = 0U;
-                return false;
-
-            case ON_TO_FINISH:
-            default:
-                return true;
-        }
-    }
-
-    return false;
+    return ROUTE_RUNNING;
 }
 
 /*==============================================================================
@@ -649,13 +571,18 @@ static uint8_t App_ProvisionBoard(const AT8236_Config_t *cfg)
   * @brief  只做"驱动层 + 执行器"初始化, 不进入比赛状态机
   * @note   台架调试(debug_init)也调用它, 保证联调与比赛共用同一套硬件初始化
   */
-void App_InitDrivers(void)
+void App_InitDriversBegin(void)
 {
     AT8236_Config_t board_cfg;
     Chassis_Config_t ch_cfg;
 
     memset(&s_app, 0, sizeof(s_app));
+    s_driver_init = DRIVERS_PENDING;
     s_chassis_ok = 0U;
+    s_hw_missing = 0U;
+#if (RUN_MODE == RUN_MATCH)
+    s_feedback_ok = 0U;
+#endif
 
     /* ---- 1. 底层节拍与串口 ---- */
     Task_IT_Init();          /* TIM4 1ms 节拍 + UART/驱动滴答 */
@@ -705,9 +632,7 @@ void App_InitDrivers(void)
         ch_cfg.feedback_invert_mask = CHASSIS_FEEDBACK_INVERT_MASK;
 
         const Chassis_MotorOps_t *motor_ops = Chassis_GetAT8236Ops();
-#if (RUN_MODE == RUN_DEBUG) && \
-    ((speed_dir_debug == 1) || (single_motor_safe_probe == 1) || \
-     (chassis_dist_debug == 1) || (bench_debug == 1))
+#if (RUN_MODE == RUN_DEBUG) && (bench_debug == 1)
         /* Recovery/probe startup must coast rather than initialize the board
            with $spd:0, since the current board's zero-target loop is untrusted. */
         static Chassis_MotorOps_t recovery_ops;
@@ -717,54 +642,40 @@ void App_InitDrivers(void)
 #endif
         if (Chassis_Init(&s_chassis, &ch_cfg, motor_ops, &s_board) == 0U)
         {
-            s_chassis_ok = 1U;
             ChassisMotion_Bind(&s_chassis);
-
-            /* 打开驱动板上报: 累计编码器 + 速度 mm/s。
-               必须显式下发 —— 驱动板重启后上报开关会被清掉(见 at8236.c 的
-               AT8236_SetPid 注释), 不开则 Chassis 拿不到轮速/计数:
-                 里程计恒为 0 -> 直行动作永远走不完;
-                 堵转检测看到"有指令无反馈" -> 误判 FAULT。
-               不开 delta($MTEP): 115200 上三类全开占用过高, 累计值已够用。
-
-               【必须带重试】Chassis_Init 刚下发零速, 而板子 boot 也可能超过 500ms。
-               800ms 有界窗口内每 100ms 尝试一次; UART BUSY 时等空闲再试。
-               Task_IT 已启动, 等待时保留中断并让出 1ms, 不在关中断区内等待。
-               正常启动只恢复上报, 不写 mtype/mline/mphase/wdiameter/deadzone。 */
-            {
-                uint32_t start = HAL_GetTick();
-                uint32_t next_try = start;
-                uint32_t f0 = s_board.stats.total_frames + s_board.stats.speed_frames;
-
-                while ((HAL_GetTick() - start) < 800U)
-                {
-                    uint32_t now = HAL_GetTick();
-
-                    if ((s_board.stats.total_frames + s_board.stats.speed_frames) != f0)
-                    {
-                        break;  /* 实际反馈已出现, 不再补发。 */
-                    }
-                    if (((int32_t)(now - next_try) >= 0) &&
-                        (s_chassis.hold_pending == 0U) &&
-                        (s_chassis.coast_pending == 0U) &&
-                        (UART_Port_TxBusy(&s_board.uart) == 0U))
-                    {
-                        if (AT8236_SetUpload(&s_board, 1U, 0U, 1U) == 0U)
-                        {
-                            next_try = now + 100U;
-                        }
-                    }
-                    HAL_Delay(1U);
-                }
-            }
+            s_chassis_ok = 1U;
+            s_feedback_start_ms = HAL_GetTick();
+            s_feedback_retry_ms = s_feedback_start_ms;
+#if (RUN_MODE == RUN_DEBUG)
+            s_feedback_baseline = s_board.stats.total_frames + s_board.stats.speed_frames;
+#endif
         }
+#if (RUN_MODE == RUN_MATCH)
+        else
+        {
+            /* 没有可用的底盘对象, 仍尽力清除驱动板可能保留的旧目标。 */
+            (void)AT8236_Stop(&s_board);
+        }
+#endif
     }
+}
 
+static void App_FinishDriversInit(void)
+{
     /* ---- 3. 升降 + 铲斗 + 执行器抽象 ---- */
+#if (RUN_MODE == RUN_MATCH)
+    s_lift_init_ret = Lift_Init();
+#else
     (void)Lift_Init();
+#endif
     Bucket_Init();
 
+#if (RUN_MODE == RUN_MATCH)
+    DC_Motor_Bind(s_chassis_ok ? &s_chassis : NULL,
+                  s_lift_init_ret == 0U ? Lift_GetObject() : NULL);
+#else
     DC_Motor_Bind(&s_chassis, Lift_GetObject());
+#endif
     DC_Motor_Init();
 
     /* ---- 4. 执行器一律禁用, 等启动键 ---- */
@@ -820,24 +731,110 @@ void App_InitDrivers(void)
 #endif
 }
 
-void App_Init(void)
+bool App_InitDriversPoll(void)
 {
-    App_InitDrivers();
+    if (s_driver_init != DRIVERS_PENDING)
+    {
+        return s_driver_init == DRIVERS_DONE;
+    }
 
-    App_SetState(APP_READY);
+    if (s_chassis_ok != 0U)
+    {
+        uint32_t now = HAL_GetTick();
+
+        if ((now - s_feedback_start_ms) < APP_FEEDBACK_WAIT_MS)
+        {
+#if (RUN_MODE == RUN_MATCH)
+            /* 累计编码器建立里程计基线; 轮速反馈用于堵转与停稳保护。 */
+            bool received = (AT8236_HasFreshTotals(&s_board, now, s_chassis.cfg.feedback_timeout_ms) != 0U) &&
+                            (s_board.stats.speed_frames != 0U);
+            s_feedback_ok = received ? 1U : 0U;
+#else
+            /* 诊断镜像保留原行为: 任一新编码器/速度帧就结束等待。 */
+            bool received = (s_board.stats.total_frames + s_board.stats.speed_frames) != s_feedback_baseline;
+#endif
+            if (!received)
+            {
+                /* 恢复累计编码器 + 速度上报(不写 Flash), 让停车帧优先。 */
+                if (((int32_t)(now - s_feedback_retry_ms) >= 0) &&
+                    (s_chassis.hold_pending == 0U) &&
+                    (s_chassis.coast_pending == 0U) &&
+                    (UART_Port_TxBusy(&s_board.uart) == 0U) &&
+                    (AT8236_SetUpload(&s_board, 1U, 0U, 1U) == 0U))
+                {
+                    s_feedback_retry_ms = now + APP_FEEDBACK_RETRY_MS;
+                }
+                return false;
+            }
+        }
+    }
+
+    App_FinishDriversInit();
+    s_driver_init = DRIVERS_DONE;
+    return true;
+}
+
+void App_InitDrivers(void)
+{
+    /* 兼容需要同步完成初始化的调试调用方。 */
+    App_InitDriversBegin();
+    while (!App_InitDriversPoll())
+    {
+        HAL_Delay(1U);
+    }
+}
 
 #if (RUN_MODE == RUN_MATCH)
+static void App_MatchPreflight(void)
+{
     if (s_hw_missing != 0U)
     {
-        /* 启动键/状态灯配置缺失或不符合要求: 检查 gpio.c 和 app_config.h。
-           不满足 R25/R19, 直接进故障态, 不上场。 */
         s_app.fault = APP_FAULT_SELF;
-        App_Log("[app] 启动键/状态灯配置缺失或不符合要求: 检查 gpio.c 和 app_config.h\r\n");
+        App_Log("[app] PB12/PC13 configuration invalid\r\n");
+    }
+    else if (s_chassis_ok == 0U)
+    {
+        s_app.fault = APP_FAULT_SELF;
+        App_Log("[app] AT8236/chassis init failed\r\n");
+    }
+    else if (s_lift_init_ret != 0U)
+    {
+        s_app.fault = APP_FAULT_LIFT_RANGE;
+        App_Log("[app] lift init failed (%u)\r\n", (unsigned)s_lift_init_ret);
+    }
+    else if (!Bucket_IsReady())
+    {
+        s_app.fault = APP_FAULT_SELF;
+        App_Log("[app] bucket init failed\r\n");
+    }
+    else if (s_feedback_ok == 0U)
+    {
+        s_app.fault = APP_FAULT_FEEDBACK;
+        App_Log("[app] AT8236 encoder/speed feedback missing at boot\r\n");
+    }
+
+    if (s_app.fault != APP_FAULT_NONE)
+    {
         App_SetState(APP_FAULT);
         return;
     }
+
+    /* 按住键上电不会启动; 进入 READY 后须先松开再重新按下。 */
+    s_app.key_stable = (HAL_GPIO_ReadPin(START_KEY_PORT, START_KEY_PIN) == START_KEY_ACTIVE_STATE);
+    s_app.key_last_raw = s_app.key_stable;
+    s_app.key_change_ms = HAL_GetTick();
+    App_SetState(APP_READY);
     App_Log("[app] READY | wait start key\r\n");
+}
+#endif
+
+void App_Init(void)
+{
+#if (RUN_MODE == RUN_MATCH)
+    App_InitDriversBegin();
 #else
+    App_InitDrivers();
+    App_SetState(APP_READY);
     App_Log("[app] READY(debug)\r\n");
 #endif
 }
@@ -860,8 +857,12 @@ static uint8_t App_BeginHoming(void)
 
 void App_Run(void)
 {
-    /* PB12 每轮只采一次按下沿; "启动键"与"本地急停"两个语义共用该边沿. */
+    /* 比赛只在预检通过后采 PB12; 调试仍共享启动键与本地急停边沿。 */
+#if (RUN_MODE == RUN_MATCH)
+    const bool key_edge = (s_app.state == APP_READY) && App_StartKeyEdge();
+#else
     const bool key_edge = App_StartKeyEdge();
+#endif
 
 #if (RUN_MODE == RUN_DEBUG) && (DEBUG_VISION_ENABLE == 1)
     /* 本地物理急停: 已启动或看门狗已武装时, PB12 按下沿 = 急停 (推 STATE(IDLE,0x08)).
@@ -889,44 +890,55 @@ void App_Run(void)
                 s_app.start_consumed = 1U;
                 s_app.run_start_ms   = HAL_GetTick();
 
-                /* 比赛开始: 打开执行器 */
+#if (RUN_MODE == RUN_MATCH)
+                /* 等待裁判发令期间反馈可能已经中断; 使能前再确认一次。 */
+                if (AT8236_HasFreshTotals(&s_board, s_app.run_start_ms,
+                                          s_chassis.cfg.feedback_timeout_ms) == 0U)
+                {
+                    App_Log("[app] no fresh AT8236 encoder totals at start\r\n");
+                    s_app.fault = APP_FAULT_FEEDBACK;
+                    App_SetState(APP_FAULT);
+                    break;
+                }
+                if (Lift_GetFault() != 0U)
+                {
+                    s_app.fault = APP_FAULT_LIFT_RANGE;
+                    App_SetState(APP_FAULT);
+                    break;
+                }
+#endif
                 Bucket_Arm();
+#if (RUN_MODE == RUN_MATCH)
+                if (!Bucket_IsArmed())
+                {
+                    App_Log("[app] bucket arm failed\r\n");
+                    s_app.fault = APP_FAULT_SELF;
+                    App_SetState(APP_FAULT);
+                    break;
+                }
+#endif
                 DC_Motor_Enable(DC_MOTOR_FL, true);
                 DC_Motor_Enable(DC_MOTOR_LIFT, true);
 
-                s_app.prg_len = AppScript_GetProgram(s_app.prg, AppScriptProgramSlots);
-                s_app.prg_idx = 0U;
-
-                if ((s_app.prg_len == 0U) || !App_EnterSegment(s_app.prg[0]))
+                /* P1-3: 仅当配置要求回零时才回零; 回零完成前不走脚本。 */
+#if (LIFT_ZERO_AT_POWERUP == 1)
+                App_Log("[app] START | zero at powerup, skip homing\r\n");
+                s_app.homing_wait = 0U;
+                App_SetState(APP_RUN);
+#else
+                if (App_BeginHoming() != 0U)
                 {
-                    s_app.fault = APP_FAULT_SELF;
+                    App_Log("[app] homing FAILED\r\n");
+                    s_app.fault = APP_FAULT_LIFT_RANGE;
                     App_SetState(APP_FAULT);
                 }
                 else
                 {
-                    /* P1-3: LIFT_ZERO_AT_POWERUP==1 时上电位置就是零点
-                       (设置阶段由队员把平台放到最底), 启动后不再回零,
-                       省掉最多 10s 的比赛时间。仅当配置要求回零时才回零。 */
-#if (LIFT_ZERO_AT_POWERUP == 1)
-                    App_Log("[app] START | zero at powerup, skip homing\r\n");
-                    s_app.homing_wait = 0U;
+                    App_Log("[app] START | homing...\r\n");
+                    s_app.homing_wait = 1U;
                     App_SetState(APP_RUN);
-#else
-                    /* 升降必须先建立零点, 否则所有高度指令都不可信 */
-                    if (App_BeginHoming() != 0U)
-                    {
-                        App_Log("[app] homing FAILED\r\n");
-                        s_app.fault = APP_FAULT_LIFT_RANGE;
-                        App_SetState(APP_FAULT);
-                    }
-                    else
-                    {
-                        App_Log("[app] START | homing...\r\n");
-                        s_app.homing_wait = 1U;
-                        App_SetState(APP_RUN);
-                    }
-#endif
                 }
+#endif
             }
             break;
         }
@@ -944,6 +956,17 @@ void App_Run(void)
                 break;
             }
 
+#if (RUN_MODE == RUN_MATCH)
+            /* 串口失联不能只在 MOVE/TURN 里处理；升降或铲斗动作也需停。 */
+            if (AT8236_HasFreshTotals(&s_board, HAL_GetTick(),
+                                      s_chassis.cfg.feedback_timeout_ms) == 0U)
+            {
+                App_Log("[app] lost AT8236 encoder feedback\r\n");
+                s_app.fault = APP_FAULT_FEEDBACK;
+                App_SetState(APP_FAULT);
+                break;
+            }
+#endif
             /* 回零阶段: 期间不跑脚本(升降在被占用), 只等回零结果 */
             if (s_app.homing_wait != 0U)
             {
@@ -972,9 +995,17 @@ void App_Run(void)
 
             if (s_app.state == APP_RUN)
             {
-                if (App_RunScript())
+                switch (App_RunScript())
                 {
-                    App_SetState(APP_FINISH);
+                    case ROUTE_COMPLETE:
+                        App_SetState(APP_FINISH);
+                        break;
+                    case ROUTE_FAILED:
+                        s_app.fault = APP_FAULT_ROUTE;
+                        App_SetState(APP_FAULT);
+                        break;
+                    case ROUTE_RUNNING:
+                        break;
                 }
             }
             break;
@@ -999,6 +1030,9 @@ void App_Run(void)
             {
                 s_app.estop_done = 1U;
                 DC_Motor_EmergencyStopAll();
+#if (RUN_MODE == RUN_MATCH)
+                ChassisMotion_Hold();   /* 取消仍在运行的路径规划, 不下发新目标 */
+#endif
                 Lift_Stop();
                 Bucket_Disarm();
                 /* P1-1: 故障收尾从"等停稳"开始(急停已经下发) */
@@ -1028,8 +1062,23 @@ void App_Run(void)
         }
 
         case APP_BOOT:
-        default:
+#if (RUN_MODE == RUN_MATCH)
+            if (App_InitDriversPoll())
+            {
+                App_MatchPreflight();
+            }
+#else
             App_SetState(APP_READY);
+#endif
+            break;
+
+        default:
+#if (RUN_MODE == RUN_MATCH)
+            s_app.fault = APP_FAULT_SELF;
+            App_SetState(APP_FAULT);
+#else
+            App_SetState(APP_READY);
+#endif
             break;
     }
 }

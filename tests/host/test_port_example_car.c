@@ -88,8 +88,8 @@ int main(void)
  *
  * 编译 (gcc, 见 tests/host/run_host_tests.sh):
  *   gcc -Wall -Wextra -Werror -std=c99 -DPORT_HOST_TEST -DDEBUG_VISION_ENABLE=1 \
- *       -I User/Tool -I User/Tool/btdbg_core -I tests/host/stubs \
- *       User/Tool/port_example_car.c User/Tool/params_example_car.c \
+ *       -I User/Device/Tool/BtDbg -I User/Device/Tool/BtDbg/btdbg_core -I tests/host/stubs \
+ *       User/Device/Tool/BtDbg/port_example_car.c User/Device/Tool/BtDbg/params_example_car.c \
  *       tests/host/stubs/port_host_stubs.c tests/host/test_port_example_car.c \
  *       -o t_port && ./t_port
  */

@@ -54,6 +54,8 @@ void StopGuard_Request(StopGuard *guard);
  * make received_ms newer than now_ms and falsely invalidate freshness.
  * Keep the timestamp and count snapshot coherent at the hardware boundary.
  */
+/* 只观察反馈, 不发送停车帧(停车由 Chassis_Task 负责时使用)。 */
+void StopGuard_Observe(StopGuard *guard, uint32_t now_ms, const StopGuard_Sample *sample);
 void StopGuard_Tick(StopGuard *guard, uint32_t now_ms,
                     const StopGuard_Sample *sample,
                     uint8_t (*coast)(void *ctx), void *ctx);

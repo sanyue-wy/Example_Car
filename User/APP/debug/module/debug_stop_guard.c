@@ -20,7 +20,6 @@ void StopGuard_Tick(StopGuard *guard, uint32_t now_ms,
                     const StopGuard_Sample *sample,
                     uint8_t (*coast)(void *ctx), void *ctx)
 {
-    uint8_t changed = 0U;
     uint32_t period;
 
     if (guard == 0) { return; }
@@ -41,6 +40,14 @@ void StopGuard_Tick(StopGuard *guard, uint32_t now_ms,
         }
     }
 
+    StopGuard_Observe(guard, now_ms, sample);
+}
+
+void StopGuard_Observe(StopGuard *guard, uint32_t now_ms, const StopGuard_Sample *sample)
+{
+    uint8_t changed = 0U;
+
+    if (guard == 0) { return; }
     if ((sample == 0) || !sample->valid ||
         ((uint32_t)(now_ms - sample->received_ms) > STOP_GUARD_FRESH_MS))
     {

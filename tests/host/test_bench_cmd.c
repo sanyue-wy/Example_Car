@@ -67,7 +67,24 @@ int main(void)
 
     /* 未知命令与非法参数 */
     assert(parse("Z").type == BC_CMD_INVALID);
-    assert(parse("STOP").type == BC_CMD_INVALID);
+    assert(parse("STOP").type == BC_CMD_STOP);
+    assert(parse(" stop now").type == BC_CMD_INVALID);
+    assert(parse("   RuN\t").type == BC_CMD_RUN);
+    assert(parse("RUN now").type == BC_CMD_INVALID);
+    assert(parse("HELP").type == BC_CMD_HELP);
+    assert(parse("servo\tzero").type == BC_CMD_SERVO_ZERO);
+    assert(parse("SERVO SWING").type == BC_CMD_SERVO_SWING);
+    assert(parse("servo swing extra").type == BC_CMD_INVALID);
+    assert(parse("SERVOZERO").type == BC_CMD_INVALID);
+    assert(parse("SERVO ZERO extra").type == BC_CMD_INVALID);
+    assert(parse("LiFt ZeRo").type == BC_CMD_LIFT_ZERO);
+    assert(parse("LIFT TEST").type == BC_CMD_LIFT_TEST);
+    assert(parse("LIFT JOG +").type == BC_CMD_LIFT_JOG_UP);
+    assert(parse("LIFT JOG - ").type == BC_CMD_LIFT_JOG_DOWN);
+    assert(parse("LIFT JOG").type == BC_CMD_INVALID);
+    assert(parse("LIFT JOG+").type == BC_CMD_INVALID);
+    assert(parse("LIFT JOG +50").type == BC_CMD_INVALID);
+    assert(parse("LIFT JOG - 1").type == BC_CMD_INVALID);
     assert(parse("S 1").type == BC_CMD_INVALID);
     assert(parse("M1 abc").type == BC_CMD_INVALID);
     assert(parse("D abc").type == BC_CMD_INVALID);

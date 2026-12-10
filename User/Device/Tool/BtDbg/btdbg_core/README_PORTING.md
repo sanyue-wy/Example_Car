@@ -1,7 +1,7 @@
 # btdbg v1.3 移植指南 (Example_Car) — README_PORTING
 
 本文件说明如何把 `btdbg_core` (协议 0x0103, 唯一字节真相源 `docs/protocol-v1.3.md`)
-接到一块新板子上。Example_Car 的参考实现见 `User/Tool/port_example_car.{h,c}`。
+接到一块新板子上。Example_Car 的参考实现见 `User/Device/Tool/BtDbg/port_example_car.{h,c}`。
 
 ---
 
@@ -75,7 +75,7 @@ BtDbg_Init(&cfg);
 - Example_Car: 核心接入整体包在 `#if (DEBUG_VISION_ENABLE == 1)` 内;
   本地急停 / 故障上报 / `NotifyMotionDone` **始终编译** (强符号覆盖 `wave0_weak_stubs.c`),
   且核心未初始化时只做硬件停机, 不触碰协议栈 —— 保证 `RUN_DEBUG` 下物理急停永远有效。
-- 弱桩 (`User/Tool/wave0_weak_stubs.c`) 由 Lead 在 Wave2 门禁通过后删除。
+- 弱桩 (`User/Device/Tool/BtDbg/wave0_weak_stubs.c`) 由 Lead 在 Wave2 门禁通过后删除。
 
 ---
 

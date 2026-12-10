@@ -9,6 +9,13 @@
  *              R                 复位到待命(清中止锁存)
  *              M<ch> [ms] [mmps] 单通道短脉冲, ch=1..4, 默认 200ms / 50mm/s
  *              D [mm] [mmps]     整车定距, 默认 100mm / 50mm/s
+ *              RUN               固定点检: LIFT +10mm, SERVO ZERO/+30/-30/ZERO
+ *              SERVO ZERO        输出标定中位 PWM
+ *              SERVO SWING       中位 -> +30° -> -30° -> 中位
+ *              LIFT ZERO         人工确认已在机械底部, 建立当前零点(不动作)
+ *              LIFT JOG <+|->    固定低速、限时点动
+ *              LIFT TEST         从零点上升 10mm 的位置闭环试验
+ *              HELP              打印用法
  *
  *          所有数值都有台架护栏, 超限直接判为非法命令, 不会"就近取整"后执行:
  *              脉冲时长 1..1000 ms, 速度 |mmps| 1..100, 定距 |mm| 1..300
@@ -43,7 +50,15 @@ typedef enum
     BC_CMD_STOP,
     BC_CMD_RESET,
     BC_CMD_MOTOR,
-    BC_CMD_DISTANCE
+    BC_CMD_DISTANCE,
+    BC_CMD_RUN,
+    BC_CMD_SERVO_ZERO,
+    BC_CMD_SERVO_SWING,
+    BC_CMD_LIFT_ZERO,
+    BC_CMD_LIFT_JOG_UP,
+    BC_CMD_LIFT_JOG_DOWN,
+    BC_CMD_LIFT_TEST,
+    BC_CMD_HELP
 } BenchCmdType;
 
 typedef struct

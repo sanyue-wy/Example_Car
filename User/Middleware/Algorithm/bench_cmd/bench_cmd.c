@@ -59,6 +59,25 @@ static uint8_t bc_tail_blank(const char *p, uint16_t left)
     return 1U;
 }
 
+static uint8_t bc_word(const char **p, uint16_t *left, const char *word)
+{
+    const char *s = *p;
+    uint16_t n = *left;
+
+    bc_skip_space(&s, &n);
+    while (*word != '\0')
+    {
+        if (n == 0U || bc_lower(*s) != *word) { return 0U; }
+        ++s;
+        --n;
+        ++word;
+    }
+    if (n != 0U && *s != ' ' && *s != '\t') { return 0U; }
+    *p = s;
+    *left = n;
+    return 1U;
+}
+
 uint8_t BenchCmd_Parse(const char *line, uint16_t len, BenchCmd *out)
 {
     const char *p = line;
@@ -77,6 +96,54 @@ uint8_t BenchCmd_Parse(const char *line, uint16_t len, BenchCmd *out)
     if (left == 0U)
     {
         out->type = BC_CMD_NONE;            /* 空行: 无动作, 不算错误 */
+        return 1U;
+    }
+
+    if (bc_word(&p, &left, "run"))
+    {
+        if (bc_tail_blank(p, left)) { out->type = BC_CMD_RUN; }
+        return 1U;
+    }
+    if (bc_word(&p, &left, "stop"))
+    {
+        if (bc_tail_blank(p, left)) { out->type = BC_CMD_STOP; }
+        return 1U;
+    }
+    if (bc_word(&p, &left, "help"))
+    {
+        if (bc_tail_blank(p, left)) { out->type = BC_CMD_HELP; }
+        return 1U;
+    }
+    if (bc_word(&p, &left, "servo"))
+    {
+        if (bc_word(&p, &left, "zero") && bc_tail_blank(p, left))
+        {
+            out->type = BC_CMD_SERVO_ZERO;
+        }
+        else if (bc_word(&p, &left, "swing") && bc_tail_blank(p, left))
+        {
+            out->type = BC_CMD_SERVO_SWING;
+        }
+        return 1U;
+    }
+    if (bc_word(&p, &left, "lift"))
+    {
+        if (bc_word(&p, &left, "zero") && bc_tail_blank(p, left))
+        {
+            out->type = BC_CMD_LIFT_ZERO;
+        }
+        else if (bc_word(&p, &left, "test") && bc_tail_blank(p, left))
+        {
+            out->type = BC_CMD_LIFT_TEST;
+        }
+        else if (bc_word(&p, &left, "jog"))
+        {
+            bc_skip_space(&p, &left);
+            if (left != 0U && (*p == '+' || *p == '-') && bc_tail_blank(p + 1, left - 1U))
+            {
+                out->type = (*p == '+') ? BC_CMD_LIFT_JOG_UP : BC_CMD_LIFT_JOG_DOWN;
+            }
+        }
         return 1U;
     }
 

@@ -3,7 +3,7 @@
  * @brief   蓝牙可视化调试服务 (btdbg v1.3 核心) 实现, 串口: USART1, 115200 8N1
  *
  * @note    【本次改动】旧实现直连 v1.2 btdbg 库 (USART2 / bt_vision_debug); 本版
- *          改为薄适配层: 协议接入全部下沉到 User/Tool/port_example_car.c,
+ *          改为薄适配层: 协议接入全部下沉到 User/Device/Tool/BtDbg/port_example_car.c,
  *          本文件只负责 (a) 转发 Init/Loop, (b) 采集业务快照, (c) 发送 v1.3 遥测,
  *          (d) 把 App 的故障码映射成 btdbg reason.
  *

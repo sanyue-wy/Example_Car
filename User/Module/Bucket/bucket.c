@@ -7,6 +7,7 @@
 #include "bucket.h"
 #include "main.h"       /* HAL_GetTick */
 #include "drv_pwm.h"
+#include "debug_config.h"
 
 /* Private macros ------------------------------------------------------------*/
 
@@ -77,27 +78,41 @@ void Bucket_Init(void)
         return;
     }
 
-    /* 先写上电初始角度(默认 BUCKET_ANG_ZERO 调零位), 保持舵机不抖 */
+#if (BUCKET_SAFE_OUTPUT_AT_INIT == 0) || (bench_debug == 1)
+    /* 驱动初始化时 CCR=0。先关输出, 再预装脉宽, 避免台架上电动作。 */
+    if (HAL_TIM_PWM_Stop(BUCKET_SERVO_TIM, BUCKET_SERVO_CHANNEL) != HAL_OK)
+    {
+        return;
+    }
+#endif
     Bucket_WriteAngle((uint16_t)BUCKET_ANG_INIT);
     s_inited = 1U;
+}
 
-#if (BUCKET_SAFE_OUTPUT_AT_INIT == 0)
-    /* 严格模式: 上电切断比较输出 */
-    (void)HAL_TIM_PWM_Stop(BUCKET_SERVO_TIM, BUCKET_SERVO_CHANNEL);
-#endif
+bool Bucket_IsReady(void)
+{
+    return s_inited != 0U;
+}
+
+bool Bucket_EnableOutput(void)
+{
+    if (!Bucket_IsReady()) { return false; }
+    if (s_armed != 0U) { return true; }
+
+    /* 默认比赛策略已经启动了 PWM; Disarm 后必须重新 Start。 */
+    if (HAL_TIM_GetChannelState(BUCKET_SERVO_TIM, BUCKET_SERVO_CHANNEL) !=
+        HAL_TIM_CHANNEL_STATE_BUSY &&
+        HAL_TIM_PWM_Start(BUCKET_SERVO_TIM, BUCKET_SERVO_CHANNEL) != HAL_OK)
+    {
+        return false;
+    }
+    s_armed = 1U;
+    return true;
 }
 
 void Bucket_Arm(void)
 {
-    if (s_inited == 0U)
-    {
-        return;
-    }
-#if (BUCKET_SAFE_OUTPUT_AT_INIT == 0)
-    (void)HAL_TIM_PWM_Start(BUCKET_SERVO_TIM, BUCKET_SERVO_CHANNEL);
-#endif
-    s_armed = 1U;
-    (void)Bucket_SetPose(BUCKET_STOW);
+    if (Bucket_EnableOutput()) { (void)Bucket_SetPose(BUCKET_STOW); }
 }
 
 void Bucket_Disarm(void)

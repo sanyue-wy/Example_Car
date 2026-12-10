@@ -4,13 +4,13 @@
  *
  * @note    【本层职责 (Wave1 起)】debug_vision.c 只是"薄适配层":
  *            - 把旧的 USART2 / bt_vision_debug 接入替换为 USART1 + port_example_car;
- *            - DebugVision_* 转发到 PortExampleCar_* (移植层, 见 User/Tool/);
+ *            - DebugVision_* 转发到 PortExampleCar_* (移植层, 见 User/Device/Tool/BtDbg/);
  *            - 采集业务快照并上报 v1.3 遥测 (0x10/0x11/0x12).
  *          协议核心 (btdbg_core) 由 port_example_car.c 接入, 本层不直接调 btdbg.
  *
  * @note    【电气铁律】USART1 (PA9/PA10) 同一时刻只能接 **有线 USB-TTL** 或
  *          **蓝牙模块** 之一 —— 两者都往 PA10(TX->RX 方向) 推数据会互相争抢.
- *          详见 User/Tool/btdbg_core/README_PORTING.md.
+ *          详见 User/Device/Tool/BtDbg/btdbg_core/README_PORTING.md.
  *
  * @note    【比赛禁止】RUN_MODE==RUN_MATCH 且 DEBUG_VISION_ENABLE==1 会在
  *          debug_config.h 直接 #error; 比赛时物理上要拔掉蓝牙模块.

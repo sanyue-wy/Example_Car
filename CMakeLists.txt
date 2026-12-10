@@ -57,25 +57,21 @@ set(USER_APP_DIR      ${CMAKE_CURRENT_SOURCE_DIR}/User/APP)
 set(USER_DEVICE_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/User/Device)
 set(USER_MODULE_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/User/Module)
 set(USER_MIDDLE_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/User/Middleware)
-set(USER_TOOL_DIR     ${CMAKE_CURRENT_SOURCE_DIR}/User/Tool)
+set(USER_TOOL_DIR     ${CMAKE_CURRENT_SOURCE_DIR}/User/Device/Tool/BtDbg)
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # ---- APP 层 ----
-    ${USER_APP_DIR}/app.c
-    ${USER_APP_DIR}/app_script.c
-    ${USER_APP_DIR}/bench_cmd.c
+    ${USER_APP_DIR}/app/app.c
+    ${USER_APP_DIR}/app/app_script.c
     ${USER_APP_DIR}/app_log.c
     ${USER_APP_DIR}/task_it.c
-    ${USER_APP_DIR}/debug.c
-    ${USER_APP_DIR}/debug_chassis_20cm.c
-    ${USER_APP_DIR}/debug_encoder_dir.c
-    ${USER_APP_DIR}/debug_wheel_probe.c
-    ${USER_APP_DIR}/debug_stop_guard.c
-    ${USER_APP_DIR}/debug_serial_gate.c
-    ${USER_APP_DIR}/debug_speed_probe.c
-    ${USER_APP_DIR}/debug_vision.c
-    ${USER_APP_DIR}/fault_dump.c
+    ${USER_APP_DIR}/debug/debug.c
+    ${USER_APP_DIR}/debug/debug_driver.c
+    ${USER_APP_DIR}/debug/module/debug_bench.c
+    ${USER_APP_DIR}/debug/module/debug_stop_guard.c
+    ${USER_APP_DIR}/debug/module/debug_vision.c
+    ${USER_APP_DIR}/debug/module/fault_dump.c
 
     # ---- Middleware: 驱动 ----
     ${USER_MIDDLE_DIR}/Driver/TIM/drv_tim.c
@@ -85,6 +81,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
     # ---- Middleware: 算法 ----
     ${USER_MIDDLE_DIR}/Algorithm/Controller/pid.c
+    ${USER_MIDDLE_DIR}/Algorithm/bench_cmd/bench_cmd.c
 
     # ---- Device ----
     ${USER_DEVICE_DIR}/AT8236_driver/at8236.c
@@ -110,11 +107,15 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
     ${USER_APP_DIR}
+    ${USER_APP_DIR}/app
+    ${USER_APP_DIR}/debug
+    ${USER_APP_DIR}/debug/module
     ${USER_MIDDLE_DIR}/Driver/TIM
     ${USER_MIDDLE_DIR}/Driver/PWM
     ${USER_MIDDLE_DIR}/Driver/UART
     ${USER_MIDDLE_DIR}/Driver/ENCODER
     ${USER_MIDDLE_DIR}/Algorithm/Controller
+    ${USER_MIDDLE_DIR}/Algorithm/bench_cmd
     ${USER_DEVICE_DIR}/AT8236_driver
     ${USER_DEVICE_DIR}/Encode_motor
     ${USER_DEVICE_DIR}/DC_Motor
@@ -141,44 +142,47 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 if(DEFINED BTDBG_RUN_MODE)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE RUN_MODE=${BTDBG_RUN_MODE})
 endif()
+# Isolated low-level driver test firmware; modes: 1=TIM, 2=PWM, 3=ENCODER, 4=UART echo, 5=UART send.
+if(DEFINED DRIVER_DEBUG)
+    if(NOT DEFINED BTDBG_RUN_MODE)
+        message(FATAL_ERROR "DRIVER_DEBUG requires explicit BTDBG_RUN_MODE=RUN_DEBUG")
+    endif()
+    if(NOT BTDBG_RUN_MODE STREQUAL "RUN_DEBUG")
+        message(FATAL_ERROR "DRIVER_DEBUG is only allowed for RUN_DEBUG")
+    endif()
+    if(DEFINED BTDBG_BENCH_DEBUG AND BTDBG_BENCH_DEBUG)
+        message(FATAL_ERROR "DRIVER_DEBUG and BTDBG_BENCH_DEBUG are mutually exclusive")
+    endif()
+    if(DEFINED BTDBG_FORCE_VISION AND BTDBG_FORCE_VISION)
+        message(FATAL_ERROR "DRIVER_DEBUG and BTDBG_FORCE_VISION are mutually exclusive")
+    endif()
+    foreach(_exclusive_option BTDBG_ENC_PROBE BTDBG_PIN_SCAN
+            BTDBG_BOARD_PROVISION BTDBG_BOARD_RESET)
+        if(DEFINED ${_exclusive_option} AND ${_exclusive_option})
+            message(FATAL_ERROR "DRIVER_DEBUG conflicts with ${_exclusive_option}")
+        endif()
+    endforeach()
+    if(BTDBG_RUN_MODE STREQUAL "RUN_MATCH")
+        message(FATAL_ERROR "DRIVER_DEBUG cannot be enabled for RUN_MATCH")
+    endif()
+    if(NOT DRIVER_DEBUG MATCHES "^[1-5]$")
+        message(FATAL_ERROR "DRIVER_DEBUG must be 1..5 (TIM/PWM/ENCODER/UART_ECHO/UART_SEND)")
+    endif()
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DRIVER_DEBUG_BUILD=${DRIVER_DEBUG})
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+        ${USER_APP_DIR}/debug/debug_driver.c
+        ${USER_MIDDLE_DIR}/Driver/TIM/drv_tim_debug.c
+        ${USER_MIDDLE_DIR}/Driver/PWM/drv_pwm_debug.c
+        ${USER_MIDDLE_DIR}/Driver/UART/drv_uart_debug.c
+        ${USER_MIDDLE_DIR}/Driver/ENCODER/drv_encoder_debug.c
+    )
+endif()
 if(BTDBG_FORCE_VISION)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DEBUG_VISION_ENABLE=1)
 endif()
-if(BTDBG_CHASSIS_20CM_DEBUG)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE chassis_20cm_debug=1)
-endif()
-# 逐轮编码器方向标定: 只读 MAll, 只发 $pwm:0 释放轮子, 不驱动电机.
-if(BTDBG_ENCODER_DIR_DEBUG)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE encoder_dir_debug=1)
-endif()
-# M1~M4 逐轮转向 + A/B 相序: 开环 $pwm 短脉冲, 会动, 必须架空.
-if(BTDBG_WHEEL_PROBE_DEBUG)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE wheel_probe_debug=1)
-endif()
-# SpeedDir 暂改为只停车恢复: 持续 $pwm:0, 不再自动运行闭环测试.
-if(BTDBG_SPEED_DIR_DEBUG)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE speed_dir_debug=1)
-endif()
-# 整车定距: 串口 'G' 启动, 默认 100mm/50mm/s, 会真的开动.
-if(BTDBG_CHASSIS_DIST_DEBUG)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE chassis_dist_debug=1)
-endif()
-# 台架统一控制台: S/E/X/R/M/D 串口命令, 覆盖单电机/编码器/整车定距.
+# 日常 Debug 固件: 所有台架动作均从 USART1 控制台启动。
 if(BTDBG_BENCH_DEBUG)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE bench_debug=1)
-endif()
-# 自动动作序列镜像: 前进550mm -> 铲斗下30 -> 上60 -> 左转90 -> 前进1400mm
-# (上电自动执行, 车会跑、铲斗会动!).
-if(BTDBG_SEQ_DEBUG)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE seq_debug=1)
-endif()
-# One-shot M1 closed-loop probe: physical PB12 arm, -50mm/s for at most 250ms.
-if(BTDBG_SINGLE_MOTOR_SAFE_PROBE)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-        single_motor_debug=1
-        motor1_test=1
-        single_motor_safe_probe=1
-    )
 endif()
 # 临时诊断: 上电后每秒往 USART1 发一串 ASCII 信标, 用于单独判断 MCU->模块 方向.
 # 正常构建不定义; 仅排查链路时 -DBTDBG_BOOT_BEACON=1.

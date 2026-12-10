@@ -507,7 +507,7 @@ void PortExampleCar_RxBytes(struct UART_PortObject *port, uint8_t *data, uint16_
 }
 
 /* ---- 遥测钩子 (弱桩): 由 debug_vision.c 提供强实现 ----
- * 【重要】Vision 构建里真正的发送逻辑在 User/APP/debug_vision.c 的同名强符号里,
+ * 【重要】Vision 构建里真正的发送逻辑在 User/APP/debug/module/debug_vision.c 的同名强符号里,
  * 本处实现只在没有该强符号时生效。新增/修改遥测通道时必须改 debug_vision.c,
  * 改这里不会生效 —— 0x13 就因为只写在弱桩里, 整轮联调一帧都没发出去。 */
 #if defined(__GNUC__)
