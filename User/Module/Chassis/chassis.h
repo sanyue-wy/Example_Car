@@ -122,6 +122,8 @@ typedef struct
   const char *name;                /* 调试名, 如 "CHASSIS" */
 
   float    track_width_mm;         /* 左右轮中心距(轮距) */
+  float    yaw_scale;              /* 航向比例补偿 K=实际/编码器, 1.0=不补偿;
+                                    * 只作用于里程计航向, 不改差速轮速指令 */
   float    wheel_diameter_mm;      /* 轮径 */
   uint32_t counts_per_rev;         /* 输出轴一圈编码器计数(11×4×103=4532) */
 
@@ -243,6 +245,11 @@ uint8_t Chassis_EmergencyStop(Chassis_Object *chassis);
   *        允许后不会自动开始运动, 需再下发目标。
   */
 void    Chassis_SetEnabled(Chassis_Object *chassis, uint8_t enabled);
+/**
+  * 航向比例补偿(实车标定): 只缩放里程计航向与测量角速度,
+  * 不改变左右轮差速指令。scale <= 0 时忽略。
+  */
+void    Chassis_SetYawScale(Chassis_Object *chassis, float scale);
 /** Task 必须继续运行; Hold/Coast/Stop/disable 撤销外控。调用方保护与 Task 的并发。 */
 void    Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled);
 uint8_t Chassis_IsEnabled(const Chassis_Object *chassis);

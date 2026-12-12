@@ -712,6 +712,7 @@ void App_InitDrivers(void)
 #endif
         Chassis_DefaultConfig(&ch_cfg);
         ch_cfg.track_width_mm     = TRACK_WIDTH_MM;
+        ch_cfg.yaw_scale          = CHASSIS_YAW_SCALE;
         ch_cfg.wheel_diameter_mm  = WHEEL_DIAMETER_MM;
         ch_cfg.counts_per_rev     = ENCODER_CPR;
         ch_cfg.max_linear_mmps    = CHASSIS_V_MAX_MMS;

@@ -36,6 +36,7 @@ uint8_t g_ec_estop_reset      = 0u;      /* 写 1 = 解除急停锁存(执行后
 
 float   g_ec_heading_kp       = 1.0f;    /* 航向环 Kp (里程计推算) */
 float   g_ec_heading_kd       = 0.05f;   /* 航向环 Kd */
+float   g_ec_yaw_scale        = 1.0f;    /* CHASSIS_YAW_SCALE, 1.0=不补偿 */
 
 /* 底盘四轮速度环跑在 AT8236 驱动板内部(主控只发 $spd 目标速度), 所以这三个值
  * 是**板内量纲**, 出厂 P0.8/I0.06/D0.5, 范围 0..1000 —— 与升降速度环的
@@ -101,6 +102,9 @@ const btdbg_param_t g_example_car_params[] = {
     /* --- 无陀螺仪航向保持 --- */
     BTDBG_PARAM("HEADING_KP",      g_ec_heading_kp,       BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   10.0f),
     BTDBG_PARAM("HEADING_KD",      g_ec_heading_kd,       BTDBG_F32, BTDBG_RAM, BTDBG_W_ANY,      0.0f,   5.0f),
+    /* 单车转角标定: 只缩放里程计航向, 不改左右轮差速。0x34 mode=2 的
+     * deg 闭环与 0x10 遥测 yaw 都随之修正; 写入仅允许 IDLE。 */
+    BTDBG_PARAM("YAW_SCALE",       g_ec_yaw_scale,        BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.5f,   2.0f),
 
     /* --- 底盘速度/加速度限制 --- */
     BTDBG_PARAM("CHASSIS_V_MAX",   g_ec_chassis_v_max,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),

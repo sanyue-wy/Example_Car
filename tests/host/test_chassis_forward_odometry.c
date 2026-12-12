@@ -4,6 +4,7 @@
  * channels (2026-12-05 confirmation). This does not verify the board PID loop.
  */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 
 #include "chassis.h"
@@ -52,6 +53,8 @@ int main(void)
     Chassis_Object chassis;
     Chassis_Config_t config;
     Chassis_Odometry_t odometry;
+    float yaw_1x;
+    float yaw_2x;
     uint8_t i;
 
     Chassis_DefaultConfig(&config);
@@ -75,6 +78,32 @@ int main(void)
     assert(odometry.x_mm > 0.0f);
     assert(odometry.x_mm > 35.0f && odometry.x_mm < 45.0f);
     assert(odometry.y_mm > -0.01f && odometry.y_mm < 0.01f);
+
+    /* YAW_SCALE 只缩放航向: 同一组左右差速计数, K=2.0 应得到 2 倍 yaw,
+       前进距离不受影响(轮速差速指令仍按物理轮距换算). */
+    for (i = 0U; i < CHASSIS_MOTOR_NUM; i++) { s_feedback.wheel_count[i] = 0; }
+    Chassis_Task(&chassis, 30U);
+    Chassis_ResetOdometry(&chassis);   /* last_count 同步为 0 */
+
+    for (i = 0U; i < 2U; i++) { s_feedback.wheel_count[i] = -1000; }
+    for (i = 2U; i < CHASSIS_MOTOR_NUM; i++) { s_feedback.wheel_count[i] = 1000; }
+    Chassis_Task(&chassis, 40U);
+    Chassis_GetOdometry(&chassis, &odometry);
+    yaw_1x = odometry.yaw_deg;
+    assert(fabsf(yaw_1x) > 0.1f);
+
+    for (i = 0U; i < CHASSIS_MOTOR_NUM; i++) { s_feedback.wheel_count[i] = 0; }
+    Chassis_Task(&chassis, 50U);
+    Chassis_ResetOdometry(&chassis);   /* last_count 归零 */
+    Chassis_SetYawScale(&chassis, 2.0f);
+
+    for (i = 0U; i < 2U; i++) { s_feedback.wheel_count[i] = -1000; }
+    for (i = 2U; i < CHASSIS_MOTOR_NUM; i++) { s_feedback.wheel_count[i] = 1000; }
+    Chassis_Task(&chassis, 60U);
+    Chassis_GetOdometry(&chassis, &odometry);
+    yaw_2x = odometry.yaw_deg;
+
+    assert(fabsf((yaw_2x / yaw_1x) - 2.0f) < 0.01f);
 
     printf("ALL PASS: forward negative raw counts produce positive chassis odometry\n");
     return 0;

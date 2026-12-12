@@ -92,6 +92,11 @@ void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled)
 {
     if (chassis != NULL) { chassis->external_control = enabled; }
 }
+void Chassis_SetYawScale(Chassis_Object *chassis, float scale)
+{
+    (void)chassis;
+    (void)scale;
+}
 
 static float stub_max_abs(const int16_t *arr)
 {

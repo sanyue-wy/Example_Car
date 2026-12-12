@@ -76,6 +76,14 @@ extern "C" {
  * 标定方法: chassis_debug 原地转 90deg x4, 实测角度偏差按比例修正 */
 #define TRACK_WIDTH_MM           234.0f
 
+/* 原地旋转航向补偿系数 K = 实际航向增量 / 编码器里程计航向增量。
+ * 机械臂前置后重心前移, 原地旋转时后轮滑移, 里程计推算角度与实际不符;
+ * 只缩放航向测量, 不改左右轮差速指令(改 TRACK_WIDTH_MM 会同时改轮速)。
+ * 1.00 = 不补偿。标定: 指令原地转 120deg, 地面量得实际 108deg
+ *       -> K = 108/120 = 0.90; 实际转多了则 K > 1。
+ * 运行期可由 btdbg 参数 YAW_SCALE 覆盖(RAM, 不落 Flash)。 */
+#define CHASSIS_YAW_SCALE        1.0f
+
 /* 前后轴距(mm): 实测车尾到车头 = 235mm。
  * 差速底盘运动学不用, 仅保留给日志/后续扩展 */
 #define WHEEL_BASE_MM            235.0f
@@ -325,6 +333,7 @@ _Static_assert(!APP_CFG_IS_UNSET(LIFT_TRAVEL_MAX_MM), "app_config.h: LIFT_TRAVEL
  * 保留现状是因为 F103 工程只用 GCC 工具链。 */
 _Static_assert(LIFT_SCREW_LEAD_MM > 0.0f,                  "app_config.h: LIFT_SCREW_LEAD_MM 必须 > 0");
 _Static_assert(TRACK_WIDTH_MM > 0.0f,                      "app_config.h: TRACK_WIDTH_MM 必须 > 0");
+_Static_assert(CHASSIS_YAW_SCALE > 0.0f,                   "app_config.h: CHASSIS_YAW_SCALE 必须 > 0");
 _Static_assert(WHEEL_DIAMETER_MM > 0.0f,                   "app_config.h: WHEEL_DIAMETER_MM 必须 > 0");
 _Static_assert(MATCH_SAFE_DEADLINE_MS < MATCH_TIME_LIMIT_MS,
                "app_config.h: 安全截止时间必须小于比赛时间上限");

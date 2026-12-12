@@ -45,6 +45,7 @@ typedef struct Chassis_Object
     uint8_t enabled;
 } Chassis_Object;
 void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled);
+void Chassis_SetYawScale(Chassis_Object *chassis, float scale);
 uint8_t AT8236_HasFreshTotals(const AT8236_Object *dev, uint32_t now, uint32_t timeout);
 const Chassis_Object *App_GetChassis(void);
 uint8_t UART_Port_TxBusy(UART_PortObject *port);

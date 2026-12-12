@@ -48,6 +48,7 @@ extern uint8_t g_ec_estop_reset;      /* 写 1 = 显式解除急停锁存(执行
 /* 无陀螺仪航向保持 (编码器里程计推算) */
 extern float   g_ec_heading_kp;       /* 航向环 Kp */
 extern float   g_ec_heading_kd;       /* 航向环 Kd */
+extern float   g_ec_yaw_scale;        /* 航向比例补偿 K=实际/编码器, 1.0=不补偿 */
 
 /* 底盘速度/加速度限制 */
 extern float   g_ec_chassis_spd_kp;   /* 底盘驱动板速度环 Kp (板内量纲) */

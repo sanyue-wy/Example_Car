@@ -341,7 +341,8 @@ static void Chassis_UpdateFeedback(Chassis_Object *chassis, uint32_t now_ms)
   chassis->measured_left_mmps  = left;
   chassis->measured_right_mmps = right;
   chassis->measured_v_mmps = (left + right) * 0.5f;
-  chassis->measured_w_dps  = (right - left) / cfg->track_width_mm * CHASSIS_RAD2DEG;
+  chassis->measured_w_dps  = (right - left) / cfg->track_width_mm *
+                             CHASSIS_RAD2DEG * cfg->yaw_scale;
 
   chassis->odom.linear_mmps  = chassis->measured_v_mmps;
   chassis->odom.angular_dps  = chassis->measured_w_dps;
@@ -372,7 +373,7 @@ static void Chassis_UpdateFeedback(Chassis_Object *chassis, uint32_t now_ms)
                ((float)(fb.wheel_count[3] - chassis->last_count[3]) * s3)) * 0.5f * mm_per_count;
 
     ds     = (d_left + d_right) * 0.5f;
-    dtheta = (d_right - d_left) / cfg->track_width_mm; /* rad */
+    dtheta = (d_right - d_left) / cfg->track_width_mm * cfg->yaw_scale; /* rad */
     mid_yaw = chassis->odom.yaw_rad + (dtheta * 0.5f);
 
     chassis->odom.x_mm += ds * cosf(mid_yaw);
@@ -419,6 +420,7 @@ void Chassis_DefaultConfig(Chassis_Config_t *cfg)
   memset(cfg, 0, sizeof(*cfg));
   cfg->name                 = "CHASSIS";
   cfg->track_width_mm       = 234.0f;
+  cfg->yaw_scale            = 1.0f;
   cfg->wheel_diameter_mm    = 60.0f;
   cfg->counts_per_rev       = 4532U; /* 11 线 × 4 倍频 × 103 减速比 */
   cfg->max_linear_mmps      = 300.0f;
@@ -457,7 +459,8 @@ uint8_t Chassis_Init(Chassis_Object *chassis, const Chassis_Config_t *cfg,
     return (uint8_t)CHASSIS_ERR_PARAM;
   }
 
-  if (!(cfg->track_width_mm > 0.0f) || !(cfg->wheel_diameter_mm > 0.0f) ||
+  if (!(cfg->track_width_mm > 0.0f) || !(cfg->yaw_scale > 0.0f) ||
+      !(cfg->wheel_diameter_mm > 0.0f) ||
       (cfg->counts_per_rev == 0U) ||
       !(cfg->max_linear_mmps > 0.0f) || !(cfg->max_angular_dps > 0.0f) ||
       !(cfg->max_wheel_mmps > 0.0f) ||
@@ -801,6 +804,16 @@ void Chassis_SetEnabled(Chassis_Object *chassis, uint8_t enabled)
     /* 置 HOLD + 停车请求; 不在这里发串口(见 P0-1) */
     (void)Chassis_Hold(chassis);
   }
+}
+
+void Chassis_SetYawScale(Chassis_Object *chassis, float scale)
+{
+  /* 只改航向测量比例, 轮速差速仍按物理轮距换算。 */
+  if ((chassis == NULL) || !(scale > 0.0f))
+  {
+    return;
+  }
+  chassis->cfg.yaw_scale = scale;
 }
 
 void Chassis_SetExternalControl(Chassis_Object *chassis, uint8_t enabled)

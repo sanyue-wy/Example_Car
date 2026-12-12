@@ -825,6 +825,11 @@ static void port_on_param_changed(const btdbg_param_t *p)
     {
         port_apply_chassis_gains();
     }
+    else if (strcmp(p->id, "YAW_SCALE") == 0)
+    {
+        /* 只改航向测量比例; 立即生效, 下一条 0x34 mode=2 即按新系数闭环。 */
+        Chassis_SetYawScale((Chassis_Object *)App_GetChassis(), g_ec_yaw_scale);
+    }
     else if (strcmp(p->id, "ESTOP_RESET") == 0)
     {
         /* 动作型参数: 写非 0 -> 显式解除急停锁存, 随即清回 0 */
