@@ -170,6 +170,7 @@ static void port_soft_stop(void)
 #define PORT_OPENLOOP_PCT_MAX     100.0f    /* 开环指令 ±100% */
 #define PORT_AT8236_PWM_SCALE     10.0f     /* % -> 驱动板 PWM 千分比 */
 #define PORT_LIFT_ID              4u        /* motor_id==4 为升降 */
+#define PORT_SERVO_PHYS_MAX_DEG   270.0f    /* 铲斗 270° 舵机物理行程上限 */
 
 /* 逻辑轮 -> 驱动板物理通道 */
 static const uint8_t s_wheel_map[CHASSIS_MOTOR_NUM] = CHASSIS_WHEEL_MAP;
@@ -370,9 +371,10 @@ static uint8_t port_on_motor_ctrl(uint8_t motor_id, uint8_t mode,
 static uint8_t port_on_servo_ctrl(uint8_t servo_id, float angle_deg,
                                   uint16_t duration_ms, float *clamped_deg)
 {
-    float lo = g_ec_servo_min_deg;
+    float lo = g_ec_servo_min_deg;   /* 相对零位(物理 135° = 0) */
     float hi = g_ec_servo_max_deg;
     float a  = angle_deg;
+    float phys;
 
     (void)duration_ms;   /* 铲斗舵机由 Bucket 模块按固定速度插值 */
 
@@ -396,9 +398,17 @@ static uint8_t port_on_servo_ctrl(uint8_t servo_id, float angle_deg,
 
     if (a < lo) { a = lo; }
     if (a > hi) { a = hi; }
+
+    /* 线上角度以物理 135° 为 0 位: 物理角 = 135 + 相对角, 再夹到 0..270.
+     * Bucket 模块内部仍用物理角, 只在本协议边界换算. */
+    phys = a + (float)BUCKET_ANG_ZERO;
+    if (phys < 0.0f) { phys = 0.0f; }
+    if (phys > PORT_SERVO_PHYS_MAX_DEG) { phys = PORT_SERVO_PHYS_MAX_DEG; }
+    a = phys - (float)BUCKET_ANG_ZERO;      /* 回填实际生效的相对角 */
+
     if (clamped_deg != NULL) { *clamped_deg = a; }
 
-    (void)Bucket_SetAngle((uint16_t)(a + 0.5f));
+    (void)Bucket_SetAngle((uint16_t)(phys + 0.5f));
     port_arm_motion_timeout(HAL_GetTick(), duration_ms, 0u, 0u);
     return BTDBG_OK;
 }
@@ -581,9 +591,10 @@ void PortExampleCar_TelemetryTick(uint32_t now)
 
         s_12_ms = now;
         angle = Bucket_GetAngle();
-        v[0] = (float)angle;
+        /* 线上角度以物理 135° 为 0 位(相对角, 范围 ±135) */
+        v[0] = (float)angle - (float)BUCKET_ANG_ZERO;
         /* 舵机没有独立的"目标角"读数, 目标位置即当前设定, 两列同源 */
-        v[1] = (float)angle;
+        v[1] = v[0];
         v[2] = Lift_GetHeight();
         v[3] = Lift_GetTarget();
         BtDbg_SendTelemetry(0x12u, v, 4u);
@@ -863,6 +874,11 @@ void PortExampleCar_Init(void)
     /* 台架调试态允许舵机输出: 否则 0x33 永远回 4(State) —— Bucket 默认不 Armed,
      * 而 btdbg 通道里没有别的途径去 Arm 它(比赛流程的 Arm 在 app.c 起跑分支里). */
     Bucket_Arm();
+
+    /* 上电零位: Bucket_Arm 内部会先摆到 STOW(90°), 这里显式回到铲斗中位
+     * BUCKET_ANG_ZERO(135°, 1500us), 保证"蓝牙在线 = 上电即停在 135° 零位".
+     * 与 vision 关闭时 servo_debug 层的调零角度是同一个宏, 两者不会漂移。 */
+    (void)Bucket_SetAngle((uint16_t)BUCKET_ANG_ZERO);
 
     /* USART1 空闲中断回调 -> 逐字节喂核心.
      * 电气铁律: USART1 同一时刻只能接 "有线 USB-TTL" 或 "蓝牙模块" 之一. */

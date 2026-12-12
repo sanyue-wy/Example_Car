@@ -67,6 +67,8 @@
 | 0x33 | CMD_SERVO_CTRL | `servo_id(u8) \| angle_deg(f32) \| duration_ms(u16)` | `result(1B) \| servo_id(u8) \| clamped_deg(f32)` | **非幂等 `Action`**（`max_attempts=1`）。`servo_id=0` 铲斗舵机，安全限位钳位后回传 `clamped_deg`；`duration_ms==0` 立即到位，否则平滑插值。 |
 | 0x34 | CMD_CHASSIS_MOVE | `mode(u8) \| value(f32) \| speed(f32) \| timeout_ms(u16)` | `result(1B) \| mode(u8)` | **非幂等 `Action`**（`max_attempts=1`）。`mode`: `0=停（解除 wdg_armed）`、`1=前后 mm`、`2=原地转向 deg`、`3=横移`（差速底盘回 `1`）。新指令打断旧动作；`FB_GUARD_EN==1` 且 `300 ms` 无编码器帧增长则急停推 `CMD_STATE(FAULT, 0x10)`。 |
 
+> **舵机角度约定（`0x33` / `0x12`）**：`angle_deg`、`servo_cur_deg`、`servo_tgt_deg` 的数值约定由当前 active profile 定义。客户端不做 ±135 换算，只按 profile 的 `request_deg` 校验并原样回写 `clamped_deg`。master/car2 使用相对角（`0` = 物理 135°，范围 `-135..+135`）；car3/car4 仍为绝对角（car3 `45..135`，car4 `90..180`）。固件换算：物理角 = 135 + 相对角，先按 ±135 钳位再夹物理 `0..270`。
+
 ## 4. 新增遥测通道表（均通过 `CMD_TELEMETRY = 0x41` 发送）
 
 * **频率换算规则**：上报基准频率 `rate` 统一由既有 **`CMD_REPORT_RATE (0x20)`** 控制（不再另设 `REPORT_HZ` 参数）。三通道频率为：`0x10 = max(1, rate / 2)`、`0x11 = rate`、`0x12 = 10 Hz` 固定。

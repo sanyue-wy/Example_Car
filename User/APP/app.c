@@ -252,8 +252,10 @@ static uint8_t App_StartStep(const ActStep_t *st)
             return Lift_HasReached((float)st->p1, (float)st->p2) ? 0U : 1U;
 
         case ACT_END:
+            return 0U;      /* 表结束标记, 正常不会被下发 */
+
         default:
-            return 0U;
+            return 1U;      /* 未知动作按失败处理, 不静默当成功 */
     }
 }
 
@@ -283,8 +285,11 @@ static bool App_StepDone(const ActStep_t *st)
         case ACT_CHECK_LIFT:
             return true;    /* 瞬时判断, 下发时已给出结果 */
 
-        default:
+        case ACT_END:
             return true;
+
+        default:
+            return false;   /* 未知动作不当作完成, 交给超时/故障路径 */
     }
 }
 
@@ -1013,6 +1018,7 @@ void App_Run(void)
             {
                 s_app.estop_done = 1U;
                 DC_Motor_EmergencyStopAll();
+                ChassisMotion_Hold();   /* 取消仍在运行的路径规划, 不下发新目标 */
                 Lift_Stop();
                 Bucket_Disarm();
                 /* P1-1: 故障收尾从"等停稳"开始(急停已经下发) */

@@ -137,9 +137,9 @@
             }
         },
         {
-            "name": "Car2Seq",
+            "name": "Car1Seq",
             "inherits": "Debug",
-            "binaryDir": "${sourceDir}/build/Car2Seq",
+            "binaryDir": "${sourceDir}/build/Car1Seq",
             "cacheVariables": {
                 "BTDBG_RUN_MODE": "RUN_DEBUG",
                 "BTDBG_SEQ_DEBUG": "ON",
@@ -209,8 +209,8 @@
             "configurePreset": "ChassisDist"
         },
         {
-            "name": "Car2Seq",
-            "configurePreset": "Car2Seq"
+            "name": "Car1Seq",
+            "configurePreset": "Car1Seq"
         },
         {
             "name": "SingleMotorSafeProbe",

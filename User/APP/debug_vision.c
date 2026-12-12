@@ -153,7 +153,8 @@ void DebugVision_Snapshot(void)
     s_snap.lift_speed_mms= Lift_GetSpeedMmS();
     s_snap.lift_count    = Lift_GetCount();
     s_snap.lift_duty     = (int32_t)Lift_GetDuty();
-    s_snap.servo_deg   = (float)Bucket_GetAngle();
+    /* 线上角度以物理 135° 为 0 位(相对角, 范围 ±135) */
+    s_snap.servo_deg   = (float)Bucket_GetAngle() - (float)BUCKET_ANG_ZERO;
 
     if (board != NULL)
     {

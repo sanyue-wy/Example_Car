@@ -48,8 +48,8 @@ float   g_ec_chassis_v_max    = 300.0f;  /* 12V 空载 ~0.30 m/s */
 float   g_ec_chassis_w_max    = 120.0f;  /* 原地转上限 deg/s */
 float   g_ec_chassis_acc      = 600.0f;  /* 加速度限制 mm/s2 */
 
-float   g_ec_servo_min_deg    = 90.0f;   /* 铲斗安全下限: 向下 45° 极限 */
-float   g_ec_servo_max_deg    = 180.0f;  /* 铲斗安全上限: 向上 45° 极限 */
+float   g_ec_servo_min_deg    = -135.0f; /* 相对零位(物理 135°): 向下 135° */
+float   g_ec_servo_max_deg    = 135.0f;  /* 相对零位(物理 135°): 向上 135° */
 
 float   g_ec_wheel_dia_mm     = 60.0f;   /* WHEEL_DIAMETER_MM */
 float   g_ec_gear_ratio       = 103.0f;  /* 减速比 */
@@ -113,9 +113,9 @@ const btdbg_param_t g_example_car_params[] = {
     BTDBG_PARAM("CHASSIS_SPD_KI",  g_ec_chassis_spd_ki,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
     BTDBG_PARAM("CHASSIS_SPD_KD",  g_ec_chassis_spd_kd,   BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     0.0f,   1000.0f),
 
-    /* --- 铲斗舵机安全限位 --- */
-    BTDBG_PARAM("SERVO_MIN_DEG",   g_ec_servo_min_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,    0.0f,   270.0f),
-    BTDBG_PARAM("SERVO_MAX_DEG",   g_ec_servo_max_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,    0.0f,   270.0f),
+    /* --- 铲斗舵机安全限位(相对零位, 物理 135° = 0) --- */
+    BTDBG_PARAM("SERVO_MIN_DEG",   g_ec_servo_min_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE, -135.0f,  135.0f),
+    BTDBG_PARAM("SERVO_MAX_DEG",   g_ec_servo_max_deg,    BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE, -135.0f,  135.0f),
 
     /* --- 机械常数 --- */
     BTDBG_PARAM("WHEEL_DIA_MM",    g_ec_wheel_dia_mm,     BTDBG_F32, BTDBG_RAM, BTDBG_W_IDLE,     1.0f,   200.0f),

@@ -394,12 +394,12 @@ cmake --build --preset WheelProbe
 >
 > | 镜像 | 编译命令 | 启动方式 |
 > |---|---|---|
-> | `Car2Seq` | `cmake --preset Car2Seq && cmake --build build/Car2Seq` | 上电 2s 后自动跑固定地图序列 |
+> | `Car1Seq` | `cmake --preset Car1Seq && cmake --build build/Car1Seq` | 上电 2s 后自动跑固定地图序列 |
 > | `Match` | `cmake --preset Match && cmake --build build/Match` | 按 PB12 启动键，跑 app_script 固定地图 |
 > | `Debug` | `cmake --preset Debug && cmake --build build/Debug` | ASCII 调试；分层宏在 debug_config.h 里选 |
 > | `Vision` | `cmake --preset Vision && cmake --build build/Vision` | 蓝牙可视化 + PB12 启动 app 流程 |
 >
-> `Car2Seq` 由 `BTDBG_SEQ_DEBUG=ON` 打开 `seq_debug`，数值在 `debug.c` 的
+> `Car1Seq` 由 `BTDBG_SEQ_DEBUG=ON` 打开 `seq_debug`，数值在 `debug.c` 的
 > `SEQ_MOVE*_CM` / `SEQ_SERVO*_DEG` / `SEQ_TURN1_DEG`；它与 `app_script.c`
 > 里的 `FIXED_*` 是两份镜像，改流程时两边都要改。
 

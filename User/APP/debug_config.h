@@ -28,7 +28,7 @@
  *           11. seq_debug        上电自动固定地图序列: 前进/舵机/前进/舵机/后退/
  *                                  左转120/前进/舵机/前进, 每步停 0.5s
  *                                  (左转后停 1.5s)
- *                                  (Car2Seq preset 打开, 车会跑!)
+ *                                  (Car1Seq preset 打开, 车会跑!)
  *          DEBUG_VISION_ENABLE 是"观察通道", 可与上面任意一层同时打开。
  */
 
@@ -82,12 +82,12 @@
 #ifndef test_4_debug
 #define test_4_debug        0  /* 第四次检查 (台架用, 默认关): 置 1 时比赛/Match 构建会 #error */
 #endif
-/* seq_debug: 上电自动跑固定地图序列(Car2Seq 镜像).
- *   打开方式: `cmake --preset Car2Seq` (等价于 -DBTDBG_SEQ_DEBUG=ON).
+/* seq_debug: 上电自动跑固定地图序列(Car1Seq 镜像).
+ *   打开方式: `cmake --preset Car1Seq` (等价于 -DBTDBG_SEQ_DEBUG=ON).
  *   手动置 1 时, DEBUG_VISION_ENABLE 必须为 0(见下方互斥检查);
  *   序列数值在 debug.c 的 SEQ_MOVE*_CM / SEQ_SERVO*_DEG / SEQ_TURN1_DEG. */
 #ifndef seq_debug
-#define seq_debug           0   /* 11. 上电自动固定地图序列(Car2Seq preset), 车会跑! */
+#define seq_debug           0   /* 11. 上电自动固定地图序列(Car1Seq preset), 车会跑! */
 #endif
 #ifndef script_debug
 #define script_debug        0   /* 8. 单段动作脚本试跑, 车会跑! */

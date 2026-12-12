@@ -93,5 +93,8 @@ void    Bucket_Arm(void);
 void    Bucket_Disarm(void);
 bool    Bucket_IsArmed(void);
 uint8_t Bucket_SetAngle(uint16_t deg);
+/* 与 User/APP/app_config.h 的 BUCKET_ANG_ZERO 保持一致:
+ * 宿主测试不编译固件头, 这里只提供 PortExampleCar_Init 需要的上电零位角. */
+#define BUCKET_ANG_ZERO   135
 
 #endif /* PORT_HOST_SHIM_H */
